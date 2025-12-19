@@ -385,6 +385,12 @@ async def update_content(
         
         if not update_response.data:
             raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Content not found"
+            )
+        
+        if not update_response.data:
+            raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to update content"
             )

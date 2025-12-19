@@ -185,65 +185,116 @@ def _fetch_posts_for_editing(user_id: str, source: str, platform: str, status: s
             logger.info(f"📊 Blogs with images: {blogs_with_images}/{len(formatted_posts)}")
             return formatted_posts
         else:
+            # Handle social media posts (from content_posts table)
+            # content_posts doesn't have user_id directly, need to join with content_campaigns
             platform_value = platform[0] if isinstance(platform, list) else platform if platform else None
+            
+            # Normalize platform and status values (ensure lowercase for matching)
             if platform_value:
                 platform_value = platform_value.lower().strip()
                 logger.info(f"🔍 Normalized platform value: '{platform_value}'")
             
-            status_value = status.lower().strip() if status else None
-            if status_value:
-                logger.info(f"🔍 Normalized status value: '{status_value}'")
+            status_value = status.lower().strip() if status else status
+            logger.info(f"🔍 Normalized status value: '{status_value}'")
             
-            # Map requested status to created_content table status
-            # In created_content, "draft" posts are stored as "generated"
-            created_content_status = None
-            if status_value:
-                if status_value == "draft":
-                    created_content_status = "generated"
-                    logger.info(f"🔍 Mapped status 'draft' -> 'generated' for created_content query")
-                else:
-                    created_content_status = status_value
-                logger.info(f"🔍 Using status filter: '{created_content_status}'")
-            else:
-                # No status filter - show all posts
-                logger.info(f"🔍 No status specified, fetching all posts regardless of status")
-            
+            # First, try the standard query with INNER JOIN (for posts with campaigns)
             try:
-                query = supabase.table("created_content").select("*").eq("user_id", user_id)
+                logger.info(f"🔍 Building query - user_id: {user_id}, platform: {platform_value}, status: {status_value}")
+                
+                # First, let's test if we can get any posts for this user at all (without filters)
+                test_query = supabase.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", user_id).limit(1)
+                test_response = test_query.execute()
+                logger.info(f"🔍 Test query (no filters): Found {len(test_response.data) if test_response.data else 0} posts for user")
+                
+                # Now build the actual query with filters
+                query = supabase.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", user_id).eq("status", status_value)
+                
+                # Filter by platform (case-insensitive match)
                 if platform_value:
+                    logger.info(f"🔍 Adding platform filter: {platform_value}")
+                    # Try exact match first
                     query = query.eq("platform", platform_value)
-                if created_content_status:
-                    query = query.eq("status", created_content_status)
-                    logger.info(f"🔍 Querying created_content with status filter: '{created_content_status}'")
-                else:
-                    logger.info(f"🔍 Querying created_content without status filter")
+                
+                # Filter by post_type (not content_type) for social media
+                # Map social media content types to post_type values
+                # post_type values: text, image, video, carousel, story
+                # We'll include all social media post types
+                logger.info("🔍 Adding post_type filter: ['text', 'image', 'video', 'carousel', 'story']")
+                query = query.in_("post_type", ["text", "image", "video", "carousel", "story"])
+                
+                # Order by created_at descending and limit to 4
                 query = query.order("created_at", desc=True).limit(4)
+                
+                logger.info(f"🔍 Executing query...")
                 response = query.execute()
                 posts = response.data if response.data else []
-                logger.info(f"✅ Found {len(posts)} created_content posts for user {user_id}")
+                logger.info(f"✅ Found {len(posts)} posts with campaigns via INNER JOIN")
+                if posts:
+                    logger.info(f"📋 Post IDs found: {[p.get('id') for p in posts]}")
             except Exception as e:
-                logger.error(f"❌ Error querying created_content: {e}", exc_info=True)
+                logger.error(f"❌ Error querying posts with campaigns: {e}", exc_info=True)
                 posts = []
             
+            # Also check for posts without campaigns (using metadata.user_id as fallback)
+            # This handles edge cases where posts were created but campaign creation failed
+            try:
+                fallback_query = supabase.table("content_posts").select("*").is_("campaign_id", "null").eq("status", status_value)
+                
+                # Filter by platform (use normalized value)
+                if platform_value:
+                    fallback_query = fallback_query.eq("platform", platform_value)
+                
+                # Filter by post_type
+                fallback_query = fallback_query.in_("post_type", ["text", "image", "video", "carousel", "story"])
+                
+                # Order by created_at descending and limit to 4
+                fallback_query = fallback_query.order("created_at", desc=True).limit(4)
+                
+                fallback_response = fallback_query.execute()
+                fallback_posts = fallback_response.data if fallback_response.data else []
+                logger.info(f"🔍 Fallback query found {len(fallback_posts)} posts without campaigns (before filtering)")
+                
+                if fallback_posts:
+                    # Filter by metadata.user_id to ensure we only get posts for this user
+                    for post in fallback_posts:
+                        metadata = post.get("metadata", {})
+                        if isinstance(metadata, dict) and metadata.get("user_id") == user_id:
+                            # Only add if not already in posts list
+                            if not any(p.get("id") == post.get("id") for p in posts):
+                                posts.append(post)
+                                logger.info(f"✅ Added post {post.get('id')} from fallback query")
+            except Exception as e:
+                logger.warning(f"⚠️ Error in fallback query: {e}")
+            
+            # Limit to 4 total posts
+            posts = posts[:4]
+            
+            # Format social media posts for display
             formatted_posts = []
             for post in posts:
+                # Get images from primary_image_url or images field
                 images = []
-                if post.get("images"):
+                primary_image_url = post.get("primary_image_url")
+                if primary_image_url:
+                    images.append(primary_image_url)
+                elif post.get("images"):
                     if isinstance(post.get("images"), list):
                         images = post.get("images")
                     else:
                         images = [post.get("images")]
-                formatted_posts.append({
+                
+                formatted_post = {
                     "id": post.get("id"),
                     "title": post.get("title", "Untitled"),
                     "content": post.get("content", "")[:100] + "..." if len(post.get("content", "")) > 100 else post.get("content", ""),
                     "platform": post.get("platform"),
-                    "content_type": post.get("content_type"),
+                    "content_type": post.get("post_type"),  # Use post_type as content_type for display
                     "status": post.get("status"),
                     "hashtags": post.get("hashtags", []) or [],
                     "images": images,
                     "created_at": post.get("created_at")
-                })
+                }
+                formatted_posts.append(formatted_post)
         
         logger.info(f"📊 Found {len(formatted_posts)} posts matching criteria")
         
@@ -351,45 +402,17 @@ def _handle_social_media_edit(payload: EditingManagerPayload, user_id: str, plat
         
         # Check if post_id is provided - if so, fetch that specific post
         if payload.post_id:
-            logger.info(f"🔍 Fetching post by ID from created_content - post_id: {payload.post_id}, user_id: {user_id}")
+            logger.info(f"🔍 Fetching post by ID - post_id: {payload.post_id}, user_id: {user_id}")
+            query = supabase.table("content_posts").select("*, content_campaigns!inner(user_id), content_images(image_url)").eq("id", payload.post_id).eq("content_campaigns.user_id", user_id)
+            response = query.execute()
             
-            # Fetch from created_content table only
-            created_content_query = supabase.table("created_content").select("*").eq("id", payload.post_id).eq("user_id", user_id)
-            created_content_response = created_content_query.execute()
-            
-            if not created_content_response.data or len(created_content_response.data) == 0:
-                logger.warning(f"⚠️ Post not found in created_content table - post_id: {payload.post_id}, user_id: {user_id}")
+            if not response.data or len(response.data) == 0:
                 return {
                     "success": False,
-                    "error": f"Post with ID {payload.post_id} not found in created_content table, or you don't have permission to edit it."
+                    "error": f"Post with ID {payload.post_id} not found or you don't have permission to edit it."
                 }
             
-            logger.info(f"✅ Found post in created_content table")
-            post_data_raw = created_content_response.data[0]
-            
-            # Convert created_content format to match content_posts format
-            images = []
-            if post_data_raw.get("images"):
-                if isinstance(post_data_raw.get("images"), list):
-                    images = post_data_raw.get("images")
-                else:
-                    images = [post_data_raw.get("images")]
-            
-            # Map created_content to content_posts format
-            post_data = {
-                "id": post_data_raw.get("id"),
-                "platform": post_data_raw.get("platform", ""),
-                "title": post_data_raw.get("title", ""),
-                "content": post_data_raw.get("content", ""),
-                "hashtags": post_data_raw.get("hashtags", []),
-                "status": post_data_raw.get("status", "generated"),
-                "post_type": post_data_raw.get("content_type", "post"),
-                "primary_image_url": images[0] if images else None,
-                "images": images,
-                "content_images": [],
-                "created_at": post_data_raw.get("created_at"),
-                "metadata": post_data_raw.get("metadata", {})
-            }
+            post_data = response.data[0]
         else:
             # Extract platform and status from payload
             platform_value = platform.lower() if platform else None
@@ -403,26 +426,30 @@ def _handle_social_media_edit(payload: EditingManagerPayload, user_id: str, plat
             
             logger.info(f"🔍 Fetching post - user_id: {user_id}, platform: {platform_value}, status: {status_value}")
             
-            # Map status: "draft" -> "generated" for created_content table
-            created_content_status = None
-            if status_value == "draft":
-                created_content_status = "generated"
-                logger.info(f"🔍 Mapped status 'draft' -> 'generated' for created_content query")
-            else:
-                created_content_status = status_value
+            # First, check if we can get any posts for this user at all
+            test_query = supabase.table("content_posts").select("*, content_campaigns!inner(user_id)").eq("content_campaigns.user_id", user_id).limit(5)
+            test_response = test_query.execute()
+            logger.info(f"🔍 Test query - Found {len(test_response.data) if test_response.data else 0} total posts for user")
+            if test_response.data:
+                for idx, post in enumerate(test_response.data[:3], 1):
+                    logger.info(f"   Post {idx}: Title='{post.get('title', 'N/A')}', Platform='{post.get('platform', 'N/A')}', Status='{post.get('status', 'N/A')}'")
             
-            # Fetch from created_content table only
-            logger.info(f"🔍 Fetching post from created_content - user_id: {user_id}, platform: {platform_value}, status: {created_content_status}")
-            created_content_query = supabase.table("created_content").select("*").eq("user_id", user_id).eq("platform", platform_value)
-            if created_content_status:
-                created_content_query = created_content_query.eq("status", created_content_status)
-            created_content_query = created_content_query.order("created_at", desc=True).limit(1)
-            created_content_response = created_content_query.execute()
+            # Query content_posts table with join to content_campaigns to get user_id and filter by platform and status
+            # Also join with content_images to get images for the post
+            # Get user_id from the campaign relationship (content_campaigns.user_id via campaign_id)
+            query = supabase.table("content_posts").select("*, content_campaigns!inner(user_id), content_images(image_url)").eq("content_campaigns.user_id", user_id).eq("platform", platform_value).eq("status", status_value)
             
-            if not created_content_response.data or len(created_content_response.data) == 0:
-                logger.warning(f"⚠️ Post not found in created_content table - user_id: {user_id}, platform: {platform_value}, status: {created_content_status}")
+            # Order by created_at descending and get the first post (most recent)
+            query = query.order("created_at", desc=True).limit(1)
+        
+            logger.info(f"🔍 Executing query with filters: platform='{platform_value}', status='{status_value}'")
+            response = query.execute()
+            
+            logger.info(f"🔍 Query result: {len(response.data) if response.data else 0} posts found")
+            
+            if not response.data or len(response.data) == 0:
                 # Try to find posts without status filter to see what statuses exist
-                status_test_query = supabase.table("created_content").select("*").eq("user_id", user_id).eq("platform", platform_value).limit(5)
+                status_test_query = supabase.table("content_posts").select("*, content_campaigns!inner(user_id)").eq("content_campaigns.user_id", user_id).eq("platform", platform_value).limit(5)
                 status_test_response = status_test_query.execute()
                 if status_test_response.data:
                     statuses = [post.get('status') for post in status_test_response.data]
@@ -432,7 +459,7 @@ def _handle_social_media_edit(payload: EditingManagerPayload, user_id: str, plat
                 
                 return {
                     "success": False,
-                    "error": f"No {status_value} post found for {platform_value} platform in created_content table."
+                    "error": f"No {status_value} post found for {platform_value} platform."
                 }
             
             logger.info(f"✅ Found post in created_content table")
@@ -461,6 +488,12 @@ def _handle_social_media_edit(payload: EditingManagerPayload, user_id: str, plat
                 "created_at": post_data_raw.get("created_at"),
                 "metadata": post_data_raw.get("metadata", {})
             }
+=======
+                    "error": f"No {status_value} post found for {platform_value} platform."
+                }
+            
+            post_data = response.data[0]
+>>>>>>> 6d01447 (Update blog image metadata handling)
         
         # Log the fetched post title in terminal
         post_title = post_data.get("title", "Untitled")

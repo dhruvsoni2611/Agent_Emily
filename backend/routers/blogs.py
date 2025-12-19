@@ -860,6 +860,42 @@ async def update_blog(
         logger.error(f"Error updating blog: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to update blog: {str(e)}")
 
+@router.put("/{blog_id}/content")
+async def update_blog_content(
+    blog_id: str,
+    content_data: dict,
+    current_user: User = Depends(get_current_user)
+):
+    """Update only the content field of a blog post"""
+    try:
+        logger.info(f"Updating blog content {blog_id} for user: {current_user.id}")
+        
+        # Verify blog belongs to user
+        existing_response = supabase_admin.table("blog_posts").select("id").eq("id", blog_id).eq("author_id", current_user.id).execute()
+        
+        if not existing_response.data:
+            raise HTTPException(status_code=404, detail="Blog not found")
+        
+        # Update only content field
+        update_data = {
+            "content": content_data.get("content", ""),
+            "updated_at": datetime.now().isoformat()
+        }
+        
+        response = supabase_admin.table("blog_posts").update(update_data).eq("id", blog_id).eq("author_id", current_user.id).execute()
+        
+        if not response.data:
+            raise HTTPException(status_code=500, detail="Failed to update blog content")
+        
+        logger.info(f"Blog content updated: {blog_id}")
+        return {"message": "Blog content updated successfully", "blog": response.data[0]}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating blog content: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to update blog content: {str(e)}")
+
 @router.delete("/public/{blog_id}")
 async def delete_blog_public(
     blog_id: str

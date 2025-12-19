@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Header
-from typing import List, Optional
+from typing import List, Optional, Dict
 import os
 import logging
 from datetime import datetime, timedelta
@@ -365,6 +365,12 @@ async def update_content(
         
         if not update_response.data:
             raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Content not found"
+            )
+        
+        if not update_response.data:
+            raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to update content"
             )
@@ -392,6 +398,50 @@ async def update_content(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update content: {str(e)}"
+        )
+
+@router.put("/posts/{post_id}/caption")
+async def update_post_caption(
+    post_id: str,
+    caption_data: Dict[str, str],
+    current_user: User = Depends(get_current_user)
+):
+    """Update caption for a specific post"""
+    try:
+        # Verify post ownership
+        post_response = supabase_admin.table("content_posts").select("id, content_campaigns!inner(user_id)").eq("id", post_id).eq("content_campaigns.user_id", current_user.id).execute()
+        
+        if not post_response.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post not found or access denied"
+            )
+        
+        # Update caption
+        update_response = supabase_admin.table("content_posts").update({
+            "content": caption_data.get("content", ""),
+            "updated_at": datetime.now().isoformat()
+        }).eq("id", post_id).execute()
+        
+        if not update_response.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post not found"
+            )
+        
+        return {
+            "success": True,
+            "message": "Caption updated successfully",
+            "post": update_response.data[0]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating post caption: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update caption: {str(e)}"
         )
 
 @router.put("/update-status/{content_id}")

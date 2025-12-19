@@ -3,9 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useNotifications } from '../contexts/NotificationContext'
 import { supabase } from '../lib/supabase'
-import { Send, User, Mic, Sparkles, Bot, Copy, Reply, Trash2, Heart, MessageCircle, Share2, Bookmark, MoreHorizontal, RefreshCw, Instagram, Facebook, Linkedin, Youtube, Twitter } from 'lucide-react'
+import { Send, User, Mic, Sparkles, Bot, Copy, Reply, Trash2, Heart, MessageCircle, Share2, Bookmark, MoreHorizontal, RefreshCw, Instagram, Facebook, Linkedin, Youtube, Twitter, X, Image, Edit, FileText } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { socialMediaService } from '../services/socialMedia'
+import ChatbotTemplateEditor from './ChatbotTemplateEditor'
 
 // Get API URL with proper fallback
 const getApiBaseUrl = () => {
@@ -48,6 +50,17 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
   const isSelectingTextRef = useRef(false)
   const mouseDownTimeRef = useRef(0)
   const fileInputRef = useRef(null)
+  // Add state for post modal
+  const [selectedPost, setSelectedPost] = useState(null)
+  const [showPostModal, setShowPostModal] = useState(false)
+  // Add state for template editor modal
+  const [showTemplateEditor, setShowTemplateEditor] = useState(false)
+  const [editingPostId, setEditingPostId] = useState(null)
+  const [editingTask, setEditingTask] = useState(null)
+  const [editingPostData, setEditingPostData] = useState(null)
+  // Add state for caption editor
+  const [showCaptionEditor, setShowCaptionEditor] = useState(false)
+  const [captionEditorValue, setCaptionEditorValue] = useState('')
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" })
@@ -827,16 +840,45 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
       // Handle non-streaming response (when in call)
       if (isCallActive && callStatus === 'connected') {
         const data = await response.json()
+        
+        // Check if connection is required
+        if (data.needs_connection || data.connection_required) {
+          const platform = data.connection_platform || data.platform
+          console.log('🔗 Connection required for platform:', platform)
+          if (platform) {
+            // Open connection window
+            try {
+              socialMediaService.connectWithOAuth(platform)
+              const connectionMessage = data.message || `You need to connect your ${platform} account to continue. Opening connection window...`
+              setMessages(prev => 
+                prev.map(msg => 
+                  msg.id === botMessageId 
+                    ? { ...msg, content: connectionMessage, isStreaming: false, needsConnection: true, connectionPlatform: platform }
+                    : msg
+                )
+              )
+              if (connectionMessage) {
+                speakText(connectionMessage)
+              }
+              return // Exit early, don't continue with normal message handling
+            } catch (error) {
+              console.error('Error opening connection window:', error)
+            }
+          }
+        }
+        
         const botResponse = data.response || data.content || ''
         const cleanContent = botResponse.replace(/🔍.*?\n|📅.*?\n|🔍.*?\n|✅.*?\n|📝.*?\n|❌.*?\n|📊.*?\n|📈.*?\n|🤖.*?\n|✨.*?\n|---CLEAR_PROGRESS---.*?\n/g, '').trim()
         options = data.options || null
         const contentData = data.content_data || null
+        const availablePosts = data.available_posts || null
+        const postOptions = data.post_options || null
         
-        // Update bot message with full response, options, and content_data
+        // Update bot message with full response, options, content_data, and available_posts
         setMessages(prev => 
           prev.map(msg => 
             msg.id === botMessageId 
-              ? { ...msg, content: cleanContent, isStreaming: false, options: options, content_data: contentData }
+              ? { ...msg, content: cleanContent, isStreaming: false, options: options, content_data: contentData, available_posts: availablePosts, post_options: postOptions }
               : msg
           )
         )
@@ -902,6 +944,43 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                   )
                 }
                 
+                // Check if connection is required (check this FIRST before other data)
+                if (data.needs_connection || data.connection_required) {
+                  const platform = data.connection_platform || data.platform || data.platform
+                  const connectionMessage = data.message || data.content || `You need to connect your ${platform} account to continue.`
+                  console.log('🔗 Connection required detected:', {
+                    platform,
+                    message: connectionMessage,
+                    data: data
+                  })
+                  if (platform) {
+                    // Update message with connection requirement
+                    setMessages(prev => 
+                      prev.map(msg => {
+                        if (msg.id === botMessageId) {
+                          return { 
+                            ...msg, 
+                            content: connectionMessage,
+                            isStreaming: false,
+                            needsConnection: true,
+                            connectionPlatform: platform
+                          }
+                        }
+                        return msg
+                      })
+                    )
+                    // Open connection window
+                    try {
+                      console.log('🔗 Opening connection window for platform:', platform)
+                      socialMediaService.connectWithOAuth(platform)
+                    } catch (error) {
+                      console.error('Error opening connection window:', error)
+                    }
+                    // Skip processing other data when connection is required
+                    continue
+                  }
+                }
+                
                 // Check if this message contains content_data (from SSE stream)
                 if (data.content_data) {
                   console.log('📷 Received content_data from SSE stream:', data.content_data)
@@ -919,6 +998,32 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                     })
                   )
                 }
+                
+                // Check if this message contains available_posts (from SSE stream)
+                if (data.available_posts) {
+                  console.log('📋 Received available_posts from SSE stream:', data.available_posts)
+                  setMessages(prev => 
+                    prev.map(msg => {
+                      if (msg.id === botMessageId) {
+                        return { ...msg, available_posts: data.available_posts, isStreaming: false }
+                      }
+                      return msg
+                    })
+                  )
+                }
+                
+                // Check if this message contains post_options (from SSE stream)
+                if (data.post_options) {
+                  console.log('📋 Received post_options from SSE stream:', data.post_options)
+                  setMessages(prev => 
+                    prev.map(msg => {
+                      if (msg.id === botMessageId) {
+                        return { ...msg, post_options: data.post_options, isStreaming: false }
+                      }
+                      return msg
+                    })
+                  )
+                }
               
               if (data.done) {
                 isDone = true
@@ -927,6 +1032,30 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                   if (data.content_data) {
                     finalContentData = data.content_data
                     console.log('📷 Final done message has content_data:', data.content_data)
+                  }
+                  // If done message has available_posts, use it
+                  if (data.available_posts) {
+                    console.log('📋 Final done message has available_posts:', data.available_posts)
+                    setMessages(prev => 
+                      prev.map(msg => {
+                        if (msg.id === botMessageId) {
+                          return { ...msg, available_posts: data.available_posts, isStreaming: false }
+                        }
+                        return msg
+                      })
+                    )
+                  }
+                  // If done message has post_options, use it
+                  if (data.post_options) {
+                    console.log('📋 Final done message has post_options:', data.post_options)
+                    setMessages(prev => 
+                      prev.map(msg => {
+                        if (msg.id === botMessageId) {
+                          return { ...msg, post_options: data.post_options, isStreaming: false }
+                        }
+                        return msg
+                      })
+                    )
                   }
                 break
               }
@@ -1024,21 +1153,48 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
           }
         }
         
-        // Final update with options and content_data if they exist (for streaming)
-        if (options || finalContentData) {
-          console.log('📦 Final update - options:', options, 'content_data:', finalContentData)
+        // Final update with options, content_data, and available_posts if they exist (for streaming)
+        let finalAvailablePosts = null
+        let finalPostOptions = null
+        // Check final buffer for AVAILABLE_POSTS and POST_OPTIONS
+        if (buffer && buffer.includes('AVAILABLE_POSTS:')) {
+          try {
+            const availablePostsMatch = buffer.match(/AVAILABLE_POSTS:(.+?)(?:\n\n|$)/s)
+            if (availablePostsMatch) {
+              finalAvailablePosts = JSON.parse(availablePostsMatch[1].trim())
+            }
+          } catch (e) {
+            console.error('Error parsing final AVAILABLE_POSTS:', e)
+          }
+        }
+        if (buffer && buffer.includes('POST_OPTIONS:')) {
+          try {
+            const postOptionsMatch = buffer.match(/POST_OPTIONS:(.+?)(?:\n\n|$)/s)
+            if (postOptionsMatch) {
+              finalPostOptions = JSON.parse(postOptionsMatch[1].trim())
+            }
+          } catch (e) {
+            console.error('Error parsing final POST_OPTIONS:', e)
+          }
+        }
+        
+        if (options || finalContentData || finalAvailablePosts || finalPostOptions) {
+          console.log('📦 Final update - options:', options, 'content_data:', finalContentData, 'available_posts:', finalAvailablePosts)
           setMessages(prev => 
             prev.map(msg => {
               if (msg.id === botMessageId) {
                 const updated = { 
                   ...msg, 
                   options: options || msg.options, 
-                  content_data: finalContentData || msg.content_data, 
+                  content_data: finalContentData || msg.content_data,
+                  available_posts: finalAvailablePosts || msg.available_posts,
+                  post_options: finalPostOptions || msg.post_options,
                   isStreaming: false 
                 }
                 console.log('✅ Final message update:', updated)
                 console.log('   Updated content_data:', updated.content_data)
                 console.log('   Updated images:', updated.content_data?.images)
+                console.log('   Updated available_posts:', updated.available_posts)
                 return updated
               }
               return msg
@@ -2023,205 +2179,171 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                       </div>
                     )}
                     
-                    {/* Clickable Options */}
-                    {/* Social Media Post Card */}
-                    {message.content_data && (
-                      <div className="mt-3 max-w-lg" style={{ transform: 'scale(0.84)', transformOrigin: 'left top', marginBottom: '-20%' }}>
-                        <div className="bg-white rounded-lg border border-gray-200 shadow-lg overflow-hidden">
-                          {/* Post Header */}
-                          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
-                            <div className="flex items-center space-x-3">
-                              {(() => {
-                                const platform = message.content_data.platform?.toLowerCase() || ''
-                                const getPlatformIcon = () => {
-                                  if (platform.includes('instagram')) {
-                                    return <Instagram className="w-6 h-6 md:w-10 md:h-10 text-pink-600" />
-                                  } else if (platform.includes('facebook')) {
-                                    return <Facebook className="w-6 h-6 md:w-10 md:h-10 text-blue-600" />
-                                  } else if (platform.includes('linkedin')) {
-                                    return <Linkedin className="w-6 h-6 md:w-10 md:h-10 text-blue-700" />
-                                  } else if (platform.includes('youtube')) {
-                                    return <Youtube className="w-6 h-6 md:w-10 md:h-10 text-red-600" />
-                                  } else if (platform.includes('twitter') || platform.includes('x')) {
-                                    return <Twitter className="w-6 h-6 md:w-10 md:h-10 text-black" />
-                                  } else if (platform.includes('pinterest')) {
-                                    return (
-                                      <svg className="w-6 h-6 md:w-10 md:h-10 text-red-600" viewBox="0 0 24 24" fill="currentColor">
-                                        <path d="M12 2C6.48 2 2 6.48 2 12c0 4.42 2.87 8.17 6.84 9.49-.09-.79-.17-2.01.03-2.87.18-.78 1.16-4.97 1.16-4.97s-.3-.6-.3-1.48c0-1.38.8-2.41 1.8-2.41.85 0 1.26.64 1.26 1.4 0 .85-.54 2.12-.82 3.3-.23.94.48 1.7 1.42 1.7 1.71 0 3.02-1.8 3.02-4.4 0-2.3-1.67-3.91-4.05-3.91-2.76 0-4.38 2.07-4.38 4.2 0 .82.32 1.7.72 2.19.08.1.09.19.07.29l-.28 1.12c-.04.16-.13.2-.3.12-1.12-.52-1.82-2.15-1.82-3.46 0-2.83 2.06-5.43 5.94-5.43 3.12 0 5.54 2.22 5.54 5.19 0 3.1-1.95 5.59-4.73 5.59-.93 0-1.8-.48-2.1-1.18l-.57 2.18c-.21.81-.78 1.83-1.16 2.45 1.19.37 2.45.57 3.78.57 5.52 0 10-4.48 10-10S17.52 2 12 2z"/>
-                                      </svg>
-                                    )
-                                  } else {
-                                    return (
-                                      <div className="w-6 h-6 md:w-10 md:h-10 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center text-white font-bold text-xs md:text-sm">
-                                        {platform ? platform.charAt(0).toUpperCase() : 'AI'}
-                                      </div>
-                                    )
-                                  }
-                                }
-                                return (
-                                  <div className="flex items-center justify-center">
-                                    {getPlatformIcon()}
-                                  </div>
-                                )
-                              })()}
-                              <div>
-                                <div className="font-semibold text-gray-900 text-sm">
-                                  {message.content_data.platform ? 
-                                    message.content_data.platform.charAt(0).toUpperCase() + message.content_data.platform.slice(1) : 
-                                    'AI Content'
-                                  }
-                                </div>
-                                <div className="text-xs text-gray-500">
-                                  {message.content_data.content_type ? 
-                                    message.content_data.content_type.charAt(0).toUpperCase() + message.content_data.content_type.slice(1) : 
-                                    'Post'
-                                  }
-                                </div>
-                              </div>
-                            </div>
-                            <button className="p-1 hover:bg-gray-100 rounded-full transition-colors">
-                              <MoreHorizontal className="w-5 h-5 text-gray-600" />
-                            </button>
-                          </div>
-
-                          {/* Post Images */}
-                          {message.content_data.images && 
-                           Array.isArray(message.content_data.images) && 
-                           message.content_data.images.length > 0 && (
-                            <div className="relative">
-                              {message.content_data.images.length === 1 ? (
-                                <img
-                                  src={message.content_data.images[0]}
-                                  alt="Post content"
-                                  className="w-full h-auto object-cover"
-                                  onError={(e) => {
-                                    console.error('❌ Failed to load image:', message.content_data.images[0])
-                                    e.target.style.display = 'none'
+                    {/* Unified Post Cards Display - Show last 4 posts in elegant card grid */}
+                    {(() => {
+                      // Collect all posts from available_posts or content_data
+                      let postsToDisplay = []
+                      
+                      // Priority 1: Use available_posts if available (multiple posts)
+                      if (message.available_posts && Array.isArray(message.available_posts) && message.available_posts.length > 0) {
+                        postsToDisplay = message.available_posts.slice(-4) // Get last 4 posts
+                      } 
+                      // Priority 2: Use content_data if it has post_id (single post)
+                      else if (message.content_data && message.content_data.post_id) {
+                        postsToDisplay = [{
+                          id: message.content_data.post_id,
+                          title: message.content_data.title,
+                          content: message.content_data.content,
+                          images: message.content_data.images || [],
+                          platform: message.content_data.platform,
+                          hashtags: message.content_data.hashtags || [],
+                          status: message.content_data.status
+                        }]
+                      }
+                      
+                      // Show cards if we have posts (show even if options exist - buttons only in modal)
+                      if (postsToDisplay.length > 0) {
+                        return (
+                          <div className="mt-3 mb-4">
+                            <div className="grid grid-cols-2 gap-3">
+                              {postsToDisplay.map((post, index) => (
+                                <div
+                                  key={post.id || index}
+                                  onClick={(e) => {
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                    setSelectedPost(post)
+                                    setShowPostModal(true)
                                   }}
-                                />
-                              ) : (
-                                <div className="grid grid-cols-2 gap-0">
-                                  {message.content_data.images.slice(0, 4).map((imageUrl, index) => (
-                                    <div key={index} className="relative aspect-square">
+                                  className="bg-white border border-gray-200 rounded-lg shadow-sm cursor-pointer hover:border-purple-400 hover:shadow-md transition-all overflow-hidden group"
+                                >
+                                  {/* Post Image */}
+                                  <div className="relative w-full aspect-square bg-gray-100">
+                                    {post.images && Array.isArray(post.images) && post.images.length > 0 ? (
                                       <img
-                                        src={imageUrl}
-                                        alt={`Post content ${index + 1}`}
-                                        className="w-full h-full object-cover"
+                                        src={post.images[0]}
+                                        alt={post.title || 'Post'}
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                                         onError={(e) => {
-                                          console.error('❌ Failed to load image:', imageUrl)
                                           e.target.style.display = 'none'
                                         }}
                                       />
-                                      {index === 3 && message.content_data.images.length > 4 && (
-                                        <div className="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center text-white font-bold text-xl">
-                                          +{message.content_data.images.length - 4}
-                                        </div>
-                                      )}
-                                    </div>
-                                  ))}
+                                    ) : (
+                                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-purple-100 to-pink-100">
+                                        <Image className="w-8 h-8 text-gray-400" />
+                                      </div>
+                                    )}
+                                    {/* Platform Badge */}
+                                    {post.platform && (
+                                      <div className="absolute top-2 right-2 px-2 py-1 bg-black/60 backdrop-blur-sm rounded-full">
+                                        <span className="text-white text-xs font-medium capitalize">
+                                          {post.platform}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                  
+                                  {/* Post Content */}
+                                  <div className="p-3">
+                                    {post.title && (
+                                      <h4 className="font-semibold text-sm text-gray-900 truncate mb-1">
+                                        {post.title}
+                                      </h4>
+                                    )}
+                                    {post.content && (
+                                      <p className="text-xs text-gray-600 line-clamp-2 mb-2">
+                                        {post.content}
+                                      </p>
+                                    )}
+                                    {post.hashtags && Array.isArray(post.hashtags) && post.hashtags.length > 0 && (
+                                      <div className="flex flex-wrap gap-1">
+                                        {post.hashtags.slice(0, 2).map((tag, tagIdx) => (
+                                          <span key={tagIdx} className="text-xs text-purple-600">
+                                            #{tag.replace('#', '')}
+                                          </span>
+                                        ))}
+                                        {post.hashtags.length > 2 && (
+                                          <span className="text-xs text-gray-400">+{post.hashtags.length - 2}</span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                              )}
+                              ))}
                             </div>
-                          )}
-
-                          {/* Post Actions */}
-                          <div className="px-4 py-3 border-b border-gray-200">
-                            <div className="flex items-center space-x-4">
-                              <button className="hover:opacity-70 transition-opacity">
-                                <Heart className="w-6 h-6 text-gray-800" />
-                              </button>
-                              <button className="hover:opacity-70 transition-opacity">
-                                <MessageCircle className="w-6 h-6 text-gray-800" />
-                              </button>
-                              <button className="hover:opacity-70 transition-opacity">
-                                <Share2 className="w-6 h-6 text-gray-800" />
-                              </button>
-                              <div className="flex-1" />
-                              <button className="hover:opacity-70 transition-opacity">
-                                <Bookmark className="w-6 h-6 text-gray-800" />
-                              </button>
-                            </div>
+                            <p className="text-xs text-gray-500 mt-2 text-center">Click on any post to view details and edit</p>
                           </div>
-
-                          {/* Post Content */}
-                          <div className="px-4 py-3 space-y-2">
-                            {/* Title */}
-                            {message.content_data.title && (
-                              <h3 className="font-bold text-gray-900 text-base">
-                                {message.content_data.title}
-                              </h3>
-                            )}
-                            
-                            {/* Content Text */}
-                            {message.content_data.content && (
-                              <div className="text-gray-800 text-sm leading-relaxed whitespace-pre-wrap">
-                                {message.content_data.content}
-                              </div>
-                            )}
-
-                            {/* Hashtags */}
-                            {message.content_data.hashtags && 
-                             Array.isArray(message.content_data.hashtags) && 
-                             message.content_data.hashtags.length > 0 && (
-                              <div className="flex flex-wrap gap-2 pt-2">
-                                {message.content_data.hashtags.map((tag, index) => {
-                                  const cleanTag = tag.replace('#', '')
-                                  return (
-                                    <span
-                                      key={index}
-                                      className="text-blue-600 hover:text-blue-800 text-sm font-medium cursor-pointer"
-                                    >
-                                      #{cleanTag}
-                                    </span>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                        )
+                      }
+                      return null
+                    })()}
                     
-                    {message.options && Array.isArray(message.options) && message.options.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        {message.options.map((option, index) => (
-                          <button
-                            key={index}
-                            onClick={async (e) => {
-                              e.preventDefault()
-                              e.stopPropagation()
-                              
-                              // Special handling for "upload" option
-                              if (option.toLowerCase() === "upload") {
-                                // Trigger file input
-                                fileInputRef.current?.click()
-                                return
-                              }
-                              
-                              // Set the input message and send it
-                              setInputMessage(option)
-                              // Small delay to ensure state is updated
-                              setTimeout(() => {
-                                sendMessage(option)
-                                // Refocus input after sending
+                    {/* Options buttons - Hide image/caption options (they're in the modal now) */}
+                    {message.options && Array.isArray(message.options) && message.options.length > 0 && (() => {
+                      // Filter out 'image' and 'caption' options - they're handled in the modal
+                      const filteredOptions = message.options.filter(option => {
+                        const optionStr = typeof option === 'string' ? option.toLowerCase() : String(option).toLowerCase()
+                        return optionStr !== 'image' && optionStr !== 'caption'
+                      })
+                      
+                      // Only show buttons if there are options other than image/caption
+                      if (filteredOptions.length === 0) {
+                        return null
+                      }
+                      
+                      return (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {filteredOptions.map((option, index) => (
+                            <button
+                              key={index}
+                              onClick={async (e) => {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                
+                                // Special handling for "upload" option
+                                if (option.toLowerCase() === "upload") {
+                                  // Trigger file input
+                                  fileInputRef.current?.click()
+                                  return
+                                }
+                                
+                                // Handle post ID options (UUIDs) - option is already a string
+                                let optionValue = option
+                                if (typeof option === 'object' && option.value) {
+                                  optionValue = option.value
+                                } else if (typeof option === 'string') {
+                                  optionValue = option
+                                }
+                                
+                                // Set the input message and send it
+                                setInputMessage(optionValue)
+                                // Small delay to ensure state is updated
                                 setTimeout(() => {
-                                  if (inputRef.current && !isCallActive && !isLoading && !isStreaming) {
-                                    inputRef.current.focus()
-                                  }
-                                }, 200)
-                              }, 100)
-                            }}
-                            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all cursor-pointer ${
-                              message.type === 'user'
-                                ? 'bg-white/20 text-white border border-white/30 hover:bg-white/30'
-                                : 'bg-purple-100 text-purple-700 border border-purple-200 hover:bg-purple-200'
-                            }`}
-                          >
-                            {option.charAt(0).toUpperCase() + option.slice(1)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                                  sendMessage(optionValue)
+                                  // Refocus input after sending
+                                  setTimeout(() => {
+                                    if (inputRef.current && !isCallActive && !isLoading && !isStreaming) {
+                                      inputRef.current.focus()
+                                    }
+                                  }, 200)
+                                }, 100)
+                              }}
+                              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all cursor-pointer ${
+                                message.type === 'user'
+                                  ? 'bg-white/20 text-white border border-white/30 hover:bg-white/30'
+                                  : 'bg-purple-100 text-purple-700 border border-purple-200 hover:bg-purple-200'
+                              }`}
+                            >
+                              {typeof option === 'string' 
+                                ? (option.length > 36 
+                                    ? `Post ${option.substring(0, 8)}...` 
+                                    : option.charAt(0).toUpperCase() + option.slice(1))
+                                : String(option)}
+                            </button>
+                          ))}
+                        </div>
+                      )
+                    })()}
                   </div>
                 ) : message.isStreaming ? (
                   <div className={`thinking-shimmer ${message.type === 'user' ? 'text-white' : 'text-gray-600'}`}>
@@ -2708,6 +2830,265 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
           vertical-align: baseline;
         }
       `}</style>
+      
+      {/* Template Editor Modal */}
+      <ChatbotTemplateEditor
+        isOpen={showTemplateEditor}
+        onClose={() => {
+          setShowTemplateEditor(false)
+          setEditingPostId(null)
+          setEditingTask(null)
+          setEditingPostData(null)
+        }}
+        postId={editingPostId}
+        postData={editingPostData}
+        onSave={(imageUrl) => {
+          showSuccess('Image updated successfully!')
+          // Optionally refresh the chat or update message
+        }}
+      />
+
+      {/* Caption/Blog Editor Modal */}
+      {showCaptionEditor && editingPostId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl m-4 max-h-[90vh] overflow-y-auto">
+            <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between z-10">
+              <h2 className="text-xl font-bold text-gray-900">
+                {editingTask === 'blog' ? 'Edit Blog Content' : 'Edit Caption'}
+              </h2>
+              <button
+                onClick={() => {
+                  setShowCaptionEditor(false)
+                  setEditingPostId(null)
+                  setEditingTask(null)
+                  setEditingPostData(null)
+                  setCaptionEditorValue('')
+                }}
+                className="text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+            <div className="p-6">
+              <textarea
+                value={captionEditorValue}
+                onChange={(e) => setCaptionEditorValue(e.target.value)}
+                placeholder={editingTask === 'blog' ? "Enter your blog content (HTML supported)..." : "Enter your caption..."}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent font-mono text-sm"
+                rows={editingTask === 'blog' ? 20 : 6}
+              />
+              <div className="flex gap-3 mt-4">
+                <button
+                  onClick={async () => {
+                    try {
+                      const { data: { session } } = await supabase.auth.getSession()
+                      
+                      // Use different endpoint based on content type
+                      let endpoint
+                      if (editingTask === 'blog' || editingPostData?.content_type === 'blog') {
+                        endpoint = `${API_BASE_URL}/blogs/${editingPostId}/content`
+                      } else {
+                        endpoint = `${API_BASE_URL}/content/posts/${editingPostId}/caption`
+                      }
+                      
+                      const response = await fetch(endpoint, {
+                        method: 'PUT',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          'Authorization': `Bearer ${session?.access_token}`
+                        },
+                        body: JSON.stringify({
+                          content: captionEditorValue
+                        })
+                      })
+                      if (!response.ok) {
+                        const errorText = await response.text()
+                        throw new Error(errorText || 'Failed to update content')
+                      }
+                      showSuccess(editingTask === 'blog' ? 'Blog content updated successfully!' : 'Caption updated successfully!')
+                      setShowCaptionEditor(false)
+                      setEditingPostId(null)
+                      setEditingTask(null)
+                      setEditingPostData(null)
+                      setCaptionEditorValue('')
+                    } catch (error) {
+                      showError('Error updating content: ' + error.message)
+                    }
+                  }}
+                  className="flex-1 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700"
+                >
+                  Save
+                </button>
+                <button
+                  onClick={() => {
+                    setShowCaptionEditor(false)
+                    setEditingPostId(null)
+                    setEditingTask(null)
+                    setEditingPostData(null)
+                    setCaptionEditorValue('')
+                  }}
+                  className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Post Detail Modal - Overlay with Edit Buttons */}
+      {showPostModal && selectedPost && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" onClick={() => {
+          setShowPostModal(false)
+          setSelectedPost(null)
+        }}>
+          <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-center p-4 border-b border-gray-200 sticky top-0 bg-white z-10">
+              <h3 className="text-lg font-semibold text-gray-800">
+                {selectedPost.title || 'Post Details'}
+              </h3>
+              <button
+                onClick={() => {
+                  setShowPostModal(false)
+                  setSelectedPost(null)
+                }}
+                className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            
+            <div className="p-6 space-y-4">
+              {/* Post Images */}
+              {selectedPost.images && selectedPost.images.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="font-medium text-gray-700 mb-2">Images:</h4>
+                  <div className="grid grid-cols-2 gap-2">
+                    {selectedPost.images.map((img, idx) => (
+                      <img
+                        key={idx}
+                        src={img}
+                        alt={`Post image ${idx + 1}`}
+                        className="w-full h-48 object-cover rounded-lg"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              {/* Post Content */}
+              {selectedPost.content && (
+                <div>
+                  <h4 className="font-medium text-gray-700 mb-2">Content:</h4>
+                  <p className="text-gray-600 whitespace-pre-wrap">{selectedPost.content}</p>
+                </div>
+              )}
+              
+              {/* Post Hashtags */}
+              {selectedPost.hashtags && selectedPost.hashtags.length > 0 && (
+                <div>
+                  <h4 className="font-medium text-gray-700 mb-2">Hashtags:</h4>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedPost.hashtags.map((tag, idx) => (
+                      <span key={idx} className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-sm">
+                        #{tag.replace('#', '')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              {/* Post Platform & Status */}
+              <div className="flex gap-4 text-sm">
+                {selectedPost.platform && (
+                  <div>
+                    <span className="text-gray-500">Platform: </span>
+                    <span className="font-medium text-gray-700 capitalize">{selectedPost.platform}</span>
+                  </div>
+                )}
+                {selectedPost.status && (
+                  <div>
+                    <span className="text-gray-500">Status: </span>
+                    <span className="font-medium text-gray-700 capitalize">{selectedPost.status}</span>
+                  </div>
+                )}
+              </div>
+              
+              {/* Edit Buttons - Only shown in modal */}
+              <div className="pt-4 border-t border-gray-200 space-y-3">
+                <p className="text-sm font-medium text-gray-700 mb-3">What would you like to edit?</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={async (e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      if (selectedPost.id) {
+                        setEditingPostId(selectedPost.id)
+                        setEditingTask('image')
+                        setEditingPostData(selectedPost)
+                        setShowTemplateEditor(true)
+                        setShowPostModal(false)
+                        setSelectedPost(null)
+                      }
+                    }}
+                    className="flex items-center justify-center gap-2 px-4 py-3 bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 transition-colors font-medium"
+                  >
+                    <Image className="w-5 h-5" />
+                    Edit Image
+                  </button>
+                  {selectedPost.content_type === 'blog' ? (
+                    <button
+                      onClick={async (e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (selectedPost.id) {
+                          setEditingPostId(selectedPost.id)
+                          setEditingTask('blog')
+                          setEditingPostData(selectedPost)
+                          setCaptionEditorValue(selectedPost.content || '')
+                          setShowCaptionEditor(true)
+                          setShowPostModal(false)
+                          setSelectedPost(null)
+                        }
+                      }}
+                      className="flex items-center justify-center gap-2 px-4 py-3 bg-green-100 text-green-700 rounded-lg hover:bg-green-200 transition-colors font-medium"
+                    >
+                      <FileText className="w-5 h-5" />
+                      Edit Blog
+                    </button>
+                  ) : (
+                    <button
+                      onClick={async (e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (selectedPost.id) {
+                          setEditingPostId(selectedPost.id)
+                          setEditingTask('caption')
+                          setEditingPostData(selectedPost)
+                          setCaptionEditorValue(selectedPost.content || '')
+                          setShowCaptionEditor(true)
+                          setShowPostModal(false)
+                          setSelectedPost(null)
+                        }
+                      }}
+                      className="flex items-center justify-center gap-2 px-4 py-3 bg-blue-100 text-blue-700 rounded-lg hover:bg-blue-200 transition-colors font-medium"
+                    >
+                      <Edit className="w-5 h-5" />
+                      Edit Caption
+                    </button>
+                  )}
+                </div>
+              </div>
+              
+              {/* Post ID */}
+              <div className="pt-2">
+                <p className="text-xs text-gray-500">Post ID: {selectedPost.id}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 })

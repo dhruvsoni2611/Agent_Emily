@@ -26,22 +26,50 @@ supabase_admin: Client = create_client(supabase_url, supabase_key)
 
 @router.post("/start-editing")
 async def start_template_editing(
-    content_id: str = Form(...),
+    content_id: Optional[str] = Form(None),
+    post_id: Optional[str] = Form(None),
     template_id: Optional[str] = Form(None),
     template_image: Optional[UploadFile] = File(None),
     current_user: dict = Depends(get_current_user)
 ):
     """
     Start the template editing process
+    Supports both content_id (legacy) and post_id (new)
     """
     try:
-        # Get content details
-        content_response = supabase_admin.table("content").select("*").eq("id", content_id).eq("user_id", current_user.id).execute()
-        
-        if not content_response.data:
-            raise HTTPException(status_code=404, detail="Content not found")
-        
-        content = content_response.data[0]
+        # Determine if using post_id or content_id
+        if post_id:
+            # Get post from content_posts table
+            post_response = supabase_admin.table("content_posts").select("*, content_campaigns!inner(user_id)").eq("id", post_id).eq("content_campaigns.user_id", current_user.id).execute()
+            
+            if not post_response.data:
+                raise HTTPException(status_code=404, detail="Post not found")
+            
+            post = post_response.data[0]
+            
+            # Get image URL from primary_image_url or content_images
+            current_image_url = post.get("primary_image_url")
+            if not current_image_url:
+                # Try to get from content_images
+                images_response = supabase_admin.table("content_images").select("image_url").eq("post_id", post_id).order("created_at", desc=True).limit(1).execute()
+                if images_response.data and len(images_response.data) > 0:
+                    current_image_url = images_response.data[0].get("image_url")
+            
+            current_content = post.get("content", "")
+            content_id_for_workflow = post_id  # Use post_id as content_id for workflow
+        elif content_id:
+            # Legacy: Get content details from content table
+            content_response = supabase_admin.table("content").select("*").eq("id", content_id).eq("user_id", current_user.id).execute()
+            
+            if not content_response.data:
+                raise HTTPException(status_code=404, detail="Content not found")
+            
+            content = content_response.data[0]
+            current_content = content.get("content", "")
+            current_image_url = content.get("image_url", "")
+            content_id_for_workflow = content_id
+        else:
+            raise HTTPException(status_code=400, detail="Either content_id or post_id is required")
         
         # Handle template image upload
         template_image_b64 = None
@@ -53,10 +81,10 @@ async def start_template_editing(
         
         # Start template editing process
         result = await template_editor_agent.process_template_edit(
-            current_content=content.get("content", ""),
-            current_image_url=content.get("image_url", ""),
+            current_content=current_content,
+            current_image_url=current_image_url or "",
             user_id=current_user.id,
-            content_id=content_id,
+            content_id=content_id_for_workflow,
             template_id=template_id,
             template_image=template_image_b64
         )
@@ -64,7 +92,7 @@ async def start_template_editing(
         return JSONResponse(content={
             "success": result["success"],
             "message": "Template editing process started",
-            "workflow_id": f"template_edit_{content_id}_{datetime.now().timestamp()}",
+            "workflow_id": f"template_edit_{content_id_for_workflow}_{datetime.now().timestamp()}",
             "current_node": result["current_node"],
             "final_template": result["final_template"],
             "error": result.get("error_message")

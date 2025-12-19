@@ -232,6 +232,12 @@ async def chat_with_bot_v2(
         return {
             "response": result.get("response", ""),
             "options": result.get("options"),
+            "content_data": result.get("content_data"),
+            "needs_connection": result.get("needs_connection", False),
+            "connection_required": result.get("needs_connection", False),
+            "connection_platform": result.get("connection_platform"),
+            "platform": result.get("connection_platform"),
+            "message": result.get("response") if result.get("needs_connection") else None,
             "user_id": user_id,
             "timestamp": datetime.now().isoformat()
         }
@@ -271,7 +277,49 @@ async def chat_with_bot_v2_stream(
             nonlocal full_response
             options = None
             content_data = None
+            needs_connection = False
+            connection_platform = None
+            connection_message = None
+            
+            # Get the result first to check for connection requirements
+            from agents.emily import get_intent_based_chatbot, _partial_payload_cache
+            chatbot = get_intent_based_chatbot()
+            partial_payload = _partial_payload_cache.get(user_id)
+            
+            from agents.emily import IntentBasedChatbotState
+            initial_state: IntentBasedChatbotState = {
+                "user_id": user_id,
+                "current_query": request.message,
+                "conversation_history": request.conversation_history or [],
+                "intent_payload": None,
+                "partial_payload": partial_payload,
+                "response": None,
+                "context": {},
+                "needs_clarification": False,
+                "options": None,
+                "content_data": None,
+            }
+            
+            # Run the graph to get the result
+            result = chatbot.graph.invoke(initial_state)
+            
+            # Extract connection info and other data from result
+            needs_connection = result.get("needs_connection", False)
+            connection_platform = result.get("connection_platform")
+            connection_message = result.get("response") if needs_connection else None
+            options = result.get("options")
+            content_data = result.get("content_data")
+            available_posts = result.get("available_posts")
+            logger.info(f"📋 Router - Extracted from result: available_posts={available_posts is not None}, count={len(available_posts) if available_posts and isinstance(available_posts, list) else 0}")
+            
             try:
+                # If connection is required, send connection message immediately
+                if needs_connection and connection_platform:
+                    yield f"data: {json.dumps({'content': connection_message or f'You need to connect your {connection_platform} account to continue.', 'done': False, 'needs_connection': True, 'connection_required': True, 'connection_platform': connection_platform, 'platform': connection_platform, 'message': connection_message})}\n\n"
+                    yield f"data: {json.dumps({'content': '', 'done': True, 'needs_connection': True, 'connection_required': True, 'connection_platform': connection_platform, 'platform': connection_platform, 'message': connection_message})}\n\n"
+                    return
+                
+                # Otherwise, stream the response normally
                 for chunk in get_intent_based_response_stream(user_id, request.message, request.conversation_history):
                     # Check if chunk contains options
                     if chunk.startswith('\n\nOPTIONS:'):
@@ -283,6 +331,22 @@ async def chat_with_bot_v2_stream(
                             continue
                         except json.JSONDecodeError:
                             logger.error(f"Failed to parse options from chunk: {chunk}")
+                    
+                    # Check if chunk contains available_posts
+                    if chunk.startswith('\n\nAVAILABLE_POSTS:'):
+                        try:
+                            available_posts_json = chunk.replace('\n\nAVAILABLE_POSTS:', '')
+                            available_posts = json.loads(available_posts_json)
+                            logger.info(f"📤 Parsed available_posts from stream: {len(available_posts) if isinstance(available_posts, list) else 0} posts")
+                            # Send available_posts separately
+                            sse_data = {'available_posts': available_posts, 'done': False}
+                            logger.info(f"📡 Sending available_posts SSE event with {len(available_posts)} posts")
+                            yield f"data: {json.dumps(sse_data, default=str)}\n\n"
+                            continue
+                        except json.JSONDecodeError as e:
+                            logger.error(f"Failed to parse available_posts from chunk: {chunk[:200]}... Error: {e}")
+                        except Exception as e:
+                            logger.error(f"Error processing available_posts chunk: {e}", exc_info=True)
                     
                     # Check if chunk contains content_data
                     if chunk.startswith('\n\nCONTENT_DATA:'):
@@ -301,8 +365,8 @@ async def chat_with_bot_v2_stream(
                         except Exception as e:
                             logger.error(f"Error processing content_data chunk: {e}", exc_info=True)
                     
-                    # Only add to full_response if it's not the OPTIONS or CONTENT_DATA chunk
-                    if not chunk.startswith('\n\nOPTIONS:') and not chunk.startswith('\n\nCONTENT_DATA:'):
+                    # Only add to full_response if it's not a special chunk
+                    if not chunk.startswith('\n\nOPTIONS:') and not chunk.startswith('\n\nCONTENT_DATA:') and not chunk.startswith('\n\nAVAILABLE_POSTS:'):
                         full_response += chunk
                         # Format as Server-Sent Events
                         yield f"data: {json.dumps({'content': chunk, 'done': False})}\n\n"
@@ -322,16 +386,26 @@ async def chat_with_bot_v2_stream(
                 except Exception as e:
                     logger.error(f"Error saving bot response to conversation history: {e}")
                 
-                # Send final done message with options and content_data if available
+                # Send final done message with options, content_data, available_posts, and connection info if available
                 done_message = {
                     'content': '', 
                     'done': True, 
                     'options': options, 
-                    'content_data': content_data
+                    'content_data': content_data,
+                    'available_posts': available_posts,  # Include available_posts in done message
+                    'needs_connection': needs_connection,
+                    'connection_required': needs_connection,
+                    'connection_platform': connection_platform,
+                    'platform': connection_platform,
+                    'message': connection_message if needs_connection else None
                 }
-                logger.info(f"📤 Sending final done message with content_data: {content_data is not None}")
+                logger.info(f"📤 Sending final done message with content_data: {content_data is not None}, available_posts: {available_posts is not None}, needs_connection: {needs_connection}")
                 if content_data:
                     logger.info(f"   Content_data images: {content_data.get('images')}")
+                if available_posts:
+                    logger.info(f"   Available_posts count: {len(available_posts) if isinstance(available_posts, list) else 'N/A'}")
+                if needs_connection:
+                    logger.info(f"   Connection required for platform: {connection_platform}")
                 yield f"data: {json.dumps(done_message, default=str)}\n\n"
                 
             except Exception as e:

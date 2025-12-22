@@ -38,7 +38,8 @@ const ChatbotImageEditor = ({
   onClose, 
   postContent, 
   inputImageUrl, 
-  onImageSaved 
+  onImageSaved,
+  postId 
 }) => {
   const [messages, setMessages] = useState([]);
   const [userInput, setUserInput] = useState('');
@@ -80,7 +81,7 @@ const ChatbotImageEditor = ({
   const initializeChat = () => {
     const initialMessage = {
       role: 'assistant',
-      content: `Hey there! 👋 I'm excited to help you edit your image! What would you like to do with your image today?`,
+      content: `Hey there! 👋 I'm excited to help you edit your image. Tap one of the buttons or type what you'd like me to do.`,
       timestamp: new Date().toISOString(),
       buttons: [
         { text: 'Add My Logo', value: 'add logo', type: 'action', icon: 'Palette' },
@@ -308,6 +309,7 @@ const ChatbotImageEditor = ({
           input_image_url: inputImageUrl,
           content: postContent,
           position: position
+          , ...(postId ? { post_id: postId } : {})
         })
       });
 

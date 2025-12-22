@@ -172,116 +172,48 @@ def _fetch_posts_for_editing(user_id: str, source: str, platform: str, status: s
             logger.info(f"📊 Blogs with images: {blogs_with_images}/{len(formatted_posts)}")
             return formatted_posts
         else:
-            # Handle social media posts (from content_posts table)
-            # content_posts doesn't have user_id directly, need to join with content_campaigns
             platform_value = platform[0] if isinstance(platform, list) else platform if platform else None
-            
-            # Normalize platform and status values (ensure lowercase for matching)
             if platform_value:
                 platform_value = platform_value.lower().strip()
                 logger.info(f"🔍 Normalized platform value: '{platform_value}'")
             
-            status_value = status.lower().strip() if status else status
-            logger.info(f"🔍 Normalized status value: '{status_value}'")
+            status_value = status.lower().strip() if status else None
+            if status_value:
+                logger.info(f"🔍 Normalized status value: '{status_value}'")
             
-            # First, try the standard query with INNER JOIN (for posts with campaigns)
             try:
-                logger.info(f"🔍 Building query - user_id: {user_id}, platform: {platform_value}, status: {status_value}")
-                
-                # First, let's test if we can get any posts for this user at all (without filters)
-                test_query = supabase.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", user_id).limit(1)
-                test_response = test_query.execute()
-                logger.info(f"🔍 Test query (no filters): Found {len(test_response.data) if test_response.data else 0} posts for user")
-                
-                # Now build the actual query with filters
-                query = supabase.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", user_id).eq("status", status_value)
-                
-                # Filter by platform (case-insensitive match)
+                query = supabase.table("created_content").select("*").eq("user_id", user_id)
                 if platform_value:
-                    logger.info(f"🔍 Adding platform filter: {platform_value}")
-                    # Try exact match first
                     query = query.eq("platform", platform_value)
-                
-                # Filter by post_type (not content_type) for social media
-                # Map social media content types to post_type values
-                # post_type values: text, image, video, carousel, story
-                # We'll include all social media post types
-                logger.info("🔍 Adding post_type filter: ['text', 'image', 'video', 'carousel', 'story']")
-                query = query.in_("post_type", ["text", "image", "video", "carousel", "story"])
-                
-                # Order by created_at descending and limit to 4
+                if status_value:
+                    query = query.eq("status", status_value)
                 query = query.order("created_at", desc=True).limit(4)
-                
-                logger.info(f"🔍 Executing query...")
                 response = query.execute()
                 posts = response.data if response.data else []
-                logger.info(f"✅ Found {len(posts)} posts with campaigns via INNER JOIN")
-                if posts:
-                    logger.info(f"📋 Post IDs found: {[p.get('id') for p in posts]}")
+                logger.info(f"✅ Found {len(posts)} created_content posts for user {user_id}")
             except Exception as e:
-                logger.error(f"❌ Error querying posts with campaigns: {e}", exc_info=True)
+                logger.error(f"❌ Error querying created_content: {e}", exc_info=True)
                 posts = []
             
-            # Also check for posts without campaigns (using metadata.user_id as fallback)
-            # This handles edge cases where posts were created but campaign creation failed
-            try:
-                fallback_query = supabase.table("content_posts").select("*").is_("campaign_id", "null").eq("status", status_value)
-                
-                # Filter by platform (use normalized value)
-                if platform_value:
-                    fallback_query = fallback_query.eq("platform", platform_value)
-                
-                # Filter by post_type
-                fallback_query = fallback_query.in_("post_type", ["text", "image", "video", "carousel", "story"])
-                
-                # Order by created_at descending and limit to 4
-                fallback_query = fallback_query.order("created_at", desc=True).limit(4)
-                
-                fallback_response = fallback_query.execute()
-                fallback_posts = fallback_response.data if fallback_response.data else []
-                logger.info(f"🔍 Fallback query found {len(fallback_posts)} posts without campaigns (before filtering)")
-                
-                if fallback_posts:
-                    # Filter by metadata.user_id to ensure we only get posts for this user
-                    for post in fallback_posts:
-                        metadata = post.get("metadata", {})
-                        if isinstance(metadata, dict) and metadata.get("user_id") == user_id:
-                            # Only add if not already in posts list
-                            if not any(p.get("id") == post.get("id") for p in posts):
-                                posts.append(post)
-                                logger.info(f"✅ Added post {post.get('id')} from fallback query")
-            except Exception as e:
-                logger.warning(f"⚠️ Error in fallback query: {e}")
-            
-            # Limit to 4 total posts
-            posts = posts[:4]
-            
-            # Format social media posts for display
             formatted_posts = []
             for post in posts:
-                # Get images from primary_image_url or images field
                 images = []
-                primary_image_url = post.get("primary_image_url")
-                if primary_image_url:
-                    images.append(primary_image_url)
-                elif post.get("images"):
+                if post.get("images"):
                     if isinstance(post.get("images"), list):
                         images = post.get("images")
                     else:
                         images = [post.get("images")]
-                
-                formatted_post = {
+                formatted_posts.append({
                     "id": post.get("id"),
                     "title": post.get("title", "Untitled"),
                     "content": post.get("content", "")[:100] + "..." if len(post.get("content", "")) > 100 else post.get("content", ""),
                     "platform": post.get("platform"),
-                    "content_type": post.get("post_type"),  # Use post_type as content_type for display
+                    "content_type": post.get("content_type"),
                     "status": post.get("status"),
                     "hashtags": post.get("hashtags", []) or [],
                     "images": images,
                     "created_at": post.get("created_at")
-                }
-                formatted_posts.append(formatted_post)
+                })
         
         logger.info(f"📊 Found {len(formatted_posts)} posts matching criteria")
         

@@ -383,12 +383,12 @@ MANDATORY: The logo must be placed as a transparent overlay with absolutely no b
             if user_id:
                 # Create a mock response object for tracking (Gemini doesn't provide usage)
                 class MockGeminiResponse:
-                    def __init__(self):
-                        self.id = getattr(response, 'model_name', self.gemini_image_model)
+                    def __init__(self, fallback_model_name):
+                        self.id = getattr(response, 'model_name', fallback_model_name)
                         self.data = [{"url": "gemini_generated"}]
                         self.usage = None
                 
-                mock_response = MockGeminiResponse()
+                mock_response = MockGeminiResponse(self.gemini_image_model)
                 await self.token_tracker.track_image_generation_usage(
                     user_id=user_id,
                     feature_type="image_editing",

@@ -18,6 +18,7 @@ import {
   Layers
 } from 'lucide-react'
 import TemplateSelector from './TemplateSelector'
+import ChatbotImageEditor from './ChatbotImageEditor'
 
 // Get API URL with proper fallback
 const getApiBaseUrl = () => {
@@ -70,6 +71,8 @@ const ChatbotTemplateEditor = ({
   const [showPreview, setShowPreview] = useState(false)
   const [previewImage, setPreviewImage] = useState(null)
   const [showTemplateSelector, setShowTemplateSelector] = useState(false)
+  const [isLogoEditorOpen, setIsLogoEditorOpen] = useState(false)
+  const [logoEditorContext, setLogoEditorContext] = useState({ imageUrl: null, content: '' })
 
   useEffect(() => {
     if (isOpen) {
@@ -82,6 +85,8 @@ const ChatbotTemplateEditor = ({
       setCustomInstructions('')
       setUserSatisfied(false)
       setShowTemplateSelector(false)
+      setIsLogoEditorOpen(false)
+      setLogoEditorContext({ imageUrl: null, content: '' })
     }
   }, [isOpen])
 
@@ -120,6 +125,36 @@ const ChatbotTemplateEditor = ({
     } catch (error) {
       console.error('Error loading categories:', error)
     }
+  }
+
+  const getBaseImageForLogo = () => {
+    if (finalTemplate) return finalTemplate
+    if (postData?.primary_image_url) return postData.primary_image_url
+    if (postData?.images && postData.images.length > 0) return postData.images[0]
+    return null
+  }
+
+  const handleAddLogoClick = () => {
+    const imageUrl = getBaseImageForLogo()
+    if (!imageUrl) {
+      showError('No image available to add your logo. Upload one or generate a template first.')
+      return
+    }
+
+    setLogoEditorContext({
+      imageUrl,
+      content: postData?.content || ''
+    })
+    setIsLogoEditorOpen(true)
+  }
+
+  const handleLogoImageSaved = (imageUrl) => {
+    setFinalTemplate(imageUrl)
+    setCurrentStep(2)
+    setCustomInstructions('')
+    showSuccess('Your logo has been added! Preview updated.')
+    onSave && onSave(imageUrl)
+    setIsLogoEditorOpen(false)
   }
 
   const startTemplateEditing = async () => {
@@ -371,10 +406,7 @@ const ChatbotTemplateEditor = ({
                 </button>
 
                 <button
-                  onClick={() => {
-                    // TODO: Implement logo placement
-                    showError('Logo placement coming soon')
-                  }}
+                  onClick={handleAddLogoClick}
                   className="p-6 border-2 border-gray-200 rounded-lg hover:border-purple-400 hover:bg-purple-50 transition-all text-left"
                 >
                   <Palette className="w-8 h-8 text-purple-600 mb-2" />
@@ -466,6 +498,13 @@ const ChatbotTemplateEditor = ({
           onCustomUpload={handleCustomUpload}
         />
       )}
+      <ChatbotImageEditor
+        isOpen={isLogoEditorOpen}
+        onClose={() => setIsLogoEditorOpen(false)}
+        postContent={logoEditorContext.content}
+        inputImageUrl={logoEditorContext.imageUrl}
+        onImageSaved={handleLogoImageSaved}
+      />
     </div>
   )
 }

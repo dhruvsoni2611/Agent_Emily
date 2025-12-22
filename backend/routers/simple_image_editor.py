@@ -3,9 +3,10 @@ Simplified Image Editor API - No LangGraph
 """
 
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
+from datetime import datetime
 
 from services.image_editor_service import image_editor_service
 from auth import get_current_user
@@ -27,6 +28,7 @@ class AddLogoRequest(BaseModel):
     input_image_url: str
     content: str
     position: str = "bottom_right"
+    post_id: Optional[str] = None
 
 class ApplyTemplateRequest(BaseModel):
     user_id: str
@@ -81,6 +83,26 @@ async def add_logo(
         )
         
         if result["success"]:
+            if request.post_id:
+                try:
+                    supabase.table('content_posts').update({
+                        'primary_image_url': result['edited_image_url'],
+                        'updated_at': datetime.utcnow().isoformat()
+                    }).eq('id', request.post_id).execute()
+                except Exception as e:
+                    logger.warning(f"Failed to update content_posts for logo: {e}")
+                try:
+                    supabase.table('content_images').upsert({
+                        'post_id': request.post_id,
+                        'image_url': result['edited_image_url'],
+                        'image_prompt': 'Logo overlay',
+                        'is_approved': True,
+                        'created_at': datetime.utcnow().isoformat()
+                    }, {
+                        'onConflict': 'post_id'
+                    }).execute()
+                except Exception as e:
+                    logger.warning(f"Failed to update content_images for logo: {e}")
             return result
         else:
             logger.error(f"Add logo failed: {result['error']}")

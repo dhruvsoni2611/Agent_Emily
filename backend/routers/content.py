@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Header
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 import os
 import logging
 from datetime import datetime, timedelta
@@ -7,6 +7,7 @@ from supabase import create_client, Client
 from dotenv import load_dotenv
 from pydantic import BaseModel
 import openai
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,43 @@ class ContentStatusUpdate(BaseModel):
 class AIEditRequest(BaseModel):
     content: str
     instruction: str
+
+
+def _extract_hashtags_from_text(text: Optional[str]) -> List[str]:
+    if not text:
+        return []
+    hashtags = re.findall(r'#\w+', text)
+    seen = set()
+    unique_hashtags = []
+    for tag in hashtags:
+        if tag not in seen:
+            seen.add(tag)
+            unique_hashtags.append(tag)
+        if len(unique_hashtags) >= 30:
+            break
+    return unique_hashtags
+
+
+def _resolve_platform_filter(platform: Optional[str]) -> Optional[List[str]]:
+    if not platform:
+        return None
+    normalized = platform.strip().lower()
+    if normalized in {'twitter', 'x', 'x (twitter)'}:
+        return ['twitter', 'x', 'x (twitter)']
+    if normalized == 'whatsapp':
+        return ['whatsapp', 'whatsapp business']
+    if normalized in {'google business profile', 'google business'}:
+        return ['google business profile', 'google', 'google business']
+    return [platform]
+
+
+def _map_requested_status_to_created_content(status: Optional[str]) -> Optional[str]:
+    if not status:
+        return None
+    normalized = status.strip().lower()
+    if normalized == 'draft':
+        return 'generated'
+    return normalized
 
 def get_current_user(authorization: str = Header(None)):
     """Get current user from Supabase JWT token"""
@@ -137,11 +175,13 @@ async def get_scheduled_content(
                 "scheduled_at": f"{item.get('scheduled_date')}T{item.get('scheduled_time', '12:00:00')}",
                 "status": item.get("status", "draft"),
                 "created_at": item.get("created_at"),
-                "media_url": item.get("primary_image_url"),  # Use primary_image_url from content_posts
+            "media_url": item.get("primary_image_url"),  # Use primary_image_url from content_posts
                 "hashtags": item.get("hashtags", []),
                 "post_type": item.get("post_type", "text"),
                 "campaign_id": item.get("campaign_id"),
                 "metadata": item.get("metadata", {})
+            ,
+            "images": item.get("images") or ([item.get("primary_image_url")] if item.get("primary_image_url") else [])
             }
             formatted_content.append(formatted_item)
         
@@ -166,90 +206,42 @@ async def get_all_content(
     """Get all content for the user"""
     try:
         user_id = current_user.id
-        print(f"🔍 Fetching content for user_id: {user_id}, email: {current_user.email}")
-        
-        # First, try the standard query with INNER JOIN (for posts with campaigns)
-        response = supabase_admin.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", user_id).order("scheduled_date", desc=True).range(offset, offset + limit - 1).execute()
-        
+        print(f"🔍 Fetching created content for user_id: {user_id}")
+
+        response = supabase_admin.table("created_content") \
+            .select("*") \
+            .eq("user_id", user_id) \
+            .order("created_at", desc=True) \
+            .range(offset, offset + limit - 1) \
+            .execute()
+
         content_items = response.data if response.data else []
-        print(f"🔍 Found {len(content_items)} posts with campaigns via INNER JOIN")
-        
-        # Also check for posts without campaigns (using metadata.user_id as fallback)
-        # This handles edge cases where posts were created but campaign creation failed
-        fallback_response = supabase_admin.table("content_posts").select("*").is_("campaign_id", "null").order("scheduled_date", desc=True).range(offset, offset + limit - 1).execute()
-        
-        print(f"🔍 Fallback query found {len(fallback_response.data) if fallback_response.data else 0} posts without campaigns (before filtering)")
-        
-        if fallback_response.data:
-            # Filter by metadata.user_id to ensure we only get posts for this user
-            fallback_posts = []
-            for post in fallback_response.data:
-                metadata = post.get("metadata", {})
-                if isinstance(metadata, dict) and metadata.get("user_id") == user_id:
-                    # Check if this post has a "Drive Content" campaign that might be missing
-                    # Try to find or create the campaign
-                    try:
-                        campaign_check = supabase_admin.table("content_campaigns").select("id").eq("user_id", user_id).eq("campaign_name", "Drive Content").execute()
-                        if campaign_check.data and campaign_check.data[0]:
-                            campaign_id = campaign_check.data[0]["id"]
-                            # Update the post with the campaign_id
-                            supabase_admin.table("content_posts").update({"campaign_id": campaign_id}).eq("id", post["id"]).execute()
-                            print(f"✅ Fixed post {post['id']} by linking to campaign {campaign_id}")
-                            # Add campaign info to the post for response
-                            post["content_campaigns"] = campaign_check.data[0]
-                            fallback_posts.append(post)
-                    except Exception as fix_error:
-                        print(f"⚠️ Could not fix post {post.get('id')}: {fix_error}")
-                        # Still include the post even if we can't fix it
-                        fallback_posts.append(post)
-            
-            if fallback_posts:
-                print(f"🔍 Found {len(fallback_posts)} posts without campaigns (fixed {len([p for p in fallback_posts if p.get('content_campaigns')])} of them)")
-                # Merge with existing content_items, avoiding duplicates
-                existing_ids = {item["id"] for item in content_items}
-                for post in fallback_posts:
-                    if post["id"] not in existing_ids:
-                        content_items.append(post)
-        
-        print(f"🔍 Total posts returned: {len(content_items)}")
-        
-        # Format response
+        print(f"🔍 Found {len(content_items)} created content items")
+
         formatted_content = []
         for item in content_items:
-            # Handle both posts with campaigns (from INNER JOIN) and posts without (from fallback)
-            campaign_id = item.get("campaign_id")
-            if not campaign_id and isinstance(item.get("content_campaigns"), dict):
-                campaign_id = item.get("content_campaigns", {}).get("id")
-            
-            platform = item.get("platform", "unknown")
-            # Log platform for debugging
-            if len(formatted_content) < 5:  # Log first 5 for debugging
-                print(f"🔍 Post {item.get('id')}: platform='{platform}', title='{item.get('title', '')[:30]}'")
-            
             formatted_item = {
                 "id": item["id"],
                 "title": item.get("title", "Untitled"),
                 "content": item.get("content", ""),
-                "platform": platform,
-                "scheduled_at": f"{item.get('scheduled_date')}T{item.get('scheduled_time', '12:00:00')}",
-                "status": item.get("status", "draft"),
+                "platform": item.get("platform", "unknown"),
+                "scheduled_at": item.get("created_at"),
+                "status": item.get("status", "generated"),
                 "created_at": item.get("created_at"),
-                "media_url": item.get("primary_image_url"),  # Use primary_image_url from content_posts
+                "media_url": item.get("images")[0] if isinstance(item.get("images"), list) and item.get("images") else None,
                 "hashtags": item.get("hashtags", []),
-                "post_type": item.get("post_type", "text"),
-                "campaign_id": campaign_id,
+                "content_type": item.get("content_type"),
                 "metadata": item.get("metadata", {}),
-                "video_scripting": item.get("video_scripting")  # Include video_scripting for script display
+                "images": item.get("images", [])
             }
             formatted_content.append(formatted_item)
-        
-        # Log summary of platforms
+
         platform_counts = {}
         for item in formatted_content:
             platform = item.get("platform", "unknown")
             platform_counts[platform] = platform_counts.get(platform, 0) + 1
         print(f"🔍 Platform distribution: {platform_counts}")
-        
+
         return {
             "content": formatted_content,
             "count": len(formatted_content),
@@ -260,12 +252,14 @@ async def get_all_content(
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch content: {str(e)}"
+            detail=f"Failed to fetch created content: {str(e)}"
         )
 
 @router.get("/by-date")
 async def get_content_by_date(
     date: str,
+    platform: Optional[str] = None,
+    status: Optional[str] = None,
     current_user: User = Depends(get_current_user)
 ):
     """Get content for a specific date"""
@@ -280,7 +274,25 @@ async def get_content_by_date(
             )
         
         # Query Supabase for content on the specific date
-        response = supabase_admin.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", current_user.id).eq("scheduled_date", target_date.isoformat()).order("scheduled_time").execute()
+        query = supabase_admin.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", current_user.id).eq("scheduled_date", target_date.isoformat())
+        
+        platform_filters = None
+        if platform and platform.lower().strip() != 'all':
+            platform_filters = _resolve_platform_filter(platform)
+        if platform_filters:
+            query = query.in_("platform", platform_filters)
+
+        if status and status.lower().strip() != 'all':
+            query = query.eq("status", status)
+
+        start_of_day = datetime.combine(target_date, datetime.min.time()).isoformat()
+        end_of_day = (datetime.combine(target_date, datetime.max.time())).isoformat()
+
+        response = query \
+            .gte("created_at", start_of_day) \
+            .lte("created_at", end_of_day) \
+            .order("created_at", desc=True) \
+            .execute()
         
         content_items = response.data if response.data else []
         
@@ -392,6 +404,58 @@ async def update_content(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update content: {str(e)}"
+        )
+
+@router.put("/posts/{post_id}/caption")
+async def update_post_caption(
+    post_id: str,
+    caption_data: Dict[str, Any],
+    current_user: User = Depends(get_current_user)
+):
+    """Update caption for a specific post"""
+    try:
+        # Verify post ownership
+        post_response = supabase_admin.table("content_posts").select("id, content_campaigns!inner(user_id)").eq("id", post_id).eq("content_campaigns.user_id", current_user.id).execute()
+        
+        if not post_response.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post not found or access denied"
+            )
+        
+        # Update caption
+        new_content = caption_data.get("content", "") or ""
+        provided_hashtags = caption_data.get("hashtags")
+        if isinstance(provided_hashtags, list):
+            final_hashtags = provided_hashtags
+        else:
+            final_hashtags = _extract_hashtags_from_text(new_content)
+
+        update_response = supabase_admin.table("content_posts").update({
+            "content": new_content,
+            "hashtags": final_hashtags,
+            "updated_at": datetime.now().isoformat()
+        }).eq("id", post_id).execute()
+        
+        if not update_response.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post not found"
+            )
+        
+        return {
+            "success": True,
+            "message": "Caption updated successfully",
+            "post": update_response.data[0]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating post caption: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update caption: {str(e)}"
         )
 
 @router.put("/update-status/{content_id}")

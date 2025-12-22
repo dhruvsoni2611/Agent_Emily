@@ -97,12 +97,19 @@ class ContentAPI {
   }
 
   // Get content by specific date
-  async getContentByDate(date) {
+  async getContentByDate(date, platform = null, status = null) {
     try {
       const authToken = await this.getAuthToken()
       console.log('Fetching content for date:', date, 'with token:', authToken ? 'present' : 'missing')
+      const params = new URLSearchParams({ date })
+      if (platform) {
+        params.append('platform', platform)
+      }
+      if (status) {
+        params.append('status', status)
+      }
       
-      const response = await fetch(buildApiUrl(`/content/by-date?date=${date}`), {
+      const response = await fetch(buildApiUrl(`/content/by-date?${params.toString()}`), {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',

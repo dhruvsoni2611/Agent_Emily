@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -6,6 +6,9 @@ import { supabase } from '../lib/supabase'
 import { Send, User, Mic, Sparkles, Bot, Copy, Reply, Trash2, Heart, MessageCircle, Share2, Bookmark, MoreHorizontal, RefreshCw, Instagram, Facebook, Linkedin, Youtube, Twitter } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { socialMediaService } from '../services/socialMedia'
+import ChatbotImageEditor from './ChatbotImageEditor'
+import { contentAPI } from '../services/content'
 
 // Get API URL with proper fallback
 const getApiBaseUrl = () => {
@@ -48,13 +51,34 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
   const isSelectingTextRef = useRef(false)
   const mouseDownTimeRef = useRef(0)
   const fileInputRef = useRef(null)
+  // Add state for post modal
+  const [selectedPost, setSelectedPost] = useState(null)
+  const [showPostModal, setShowPostModal] = useState(false)
+  // Add state for template editor modal
+  const [showImageEditor, setShowImageEditor] = useState(false)
+  const [editingPostId, setEditingPostId] = useState(null)
+  const [editingTask, setEditingTask] = useState(null)
+  const [editingPostData, setEditingPostData] = useState(null)
+  // Add state for caption editor
+  const [showCaptionEditor, setShowCaptionEditor] = useState(false)
+  const [captionEditorValue, setCaptionEditorValue] = useState('')
+  const [captionEditInstruction, setCaptionEditInstruction] = useState('')
+  const [isApplyingInstruction, setIsApplyingInstruction] = useState(false)
+  const [dateFilterState, setDateFilterState] = useState({
+    messageId: null,
+    date: '',
+    status: 'all',
+    posts: [],
+    loading: false,
+    error: ''
+  })
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" })
   }
 
   // Helper function to check if any modal is open
-  const isModalOpen = () => {
+  const isModalOpen = useCallback(() => {
     // Check for common modal indicators
     const modals = document.querySelectorAll('[role="dialog"], .modal, [class*="modal"], [class*="Modal"]')
     for (let modal of modals) {
@@ -76,9 +100,10 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
       }
     }
     return false
-  }
+  }, [])
 
   useEffect(() => {
+    if (isModalOpen()) return
     scrollToBottom()
     // Aggressively refocus after messages update - NO RESTRICTIONS
     if (inputRef.current && !isCallActive && !isLoading && !isStreaming) {
@@ -89,7 +114,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
         }
       })
     }
-  }, [messages, isLoading, isStreaming, isCallActive])
+  }, [messages, isLoading, isStreaming, isCallActive, isModalOpen])
 
   // Auto-focus input when component mounts and maintain focus
   useEffect(() => {
@@ -101,11 +126,11 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
     }, 100)
     
     return () => clearTimeout(timer)
-  }, [])
+  }, [isModalOpen])
 
   // EXTRA AGGRESSIVE: Focus check on every render - NO RESTRICTIONS
   useEffect(() => {
-    if (isCallActive || isLoading || isStreaming) return
+    if (isCallActive || isLoading || isStreaming || isModalOpen()) return
     
     // Use requestAnimationFrame to check focus after render
     requestAnimationFrame(() => {
@@ -113,13 +138,14 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
         inputRef.current.focus()
       }
     })
-  })
+  }, [isCallActive, isLoading, isStreaming, isModalOpen])
 
   // Keep focus on input field at all times - NO RESTRICTIONS
   useEffect(() => {
     if (isCallActive) return // Don't focus during calls
     
     const maintainFocus = () => {
+      if (isModalOpen()) return
       if (!inputRef.current) return
       
       // ALWAYS focus - no restrictions, no conditions
@@ -133,6 +159,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
 
     // Focus on any click - NO RESTRICTIONS
     const handleClick = (e) => {
+      if (isModalOpen()) return
       const target = e.target
       
       // If clicking anywhere except our input, refocus immediately
@@ -147,6 +174,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
 
     // Capture keyboard events to focus input when user types ANY KEYSTROKE - NO RESTRICTIONS
     const handleKeyDown = (e) => {
+      if (isModalOpen()) return
       // Focus on ANY keystroke (except Tab and Escape)
       if (e.key !== 'Tab' && e.key !== 'Escape' && inputRef.current) {
         // If input is not focused, focus it immediately
@@ -188,7 +216,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
       document.removeEventListener('click', handleClick)
       document.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [isCallActive])
+  }, [isCallActive, isModalOpen])
 
   // Text-to-speech for bot responses using OpenAI TTS
   const speakText = async (text) => {
@@ -344,6 +372,151 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
       }
     }
   }, [isCallActive, callStatus])
+
+  const resetCaptionEditorState = () => {
+    setShowCaptionEditor(false)
+    setEditingPostId(null)
+    setEditingTask(null)
+    setEditingPostData(null)
+    setCaptionEditorValue('')
+    setCaptionEditInstruction('')
+    setIsApplyingInstruction(false)
+  }
+
+  const getEditingPostImageUrl = () => {
+    if (!editingPostData) return ''
+    if (editingPostData.primary_image_url) return editingPostData.primary_image_url
+    if (editingPostData.media_url) return editingPostData.media_url
+    if (editingPostData.images && editingPostData.images.length > 0) return editingPostData.images[0]
+    if (editingPostData.image_url) return editingPostData.image_url
+    return ''
+  }
+
+  const openImageEditorForPost = (post) => {
+    if (!post?.id) return
+    setEditingPostId(post.id)
+    setEditingTask('image')
+    setEditingPostData(post)
+    setShowImageEditor(true)
+  }
+
+  const handleImageEditorClose = () => {
+    setShowImageEditor(false)
+    setEditingPostId(null)
+    setEditingTask(null)
+    setEditingPostData(null)
+  }
+
+  const handleImageSaved = (imageUrl) => {
+    showSuccess('Image updated successfully!')
+    handleImageEditorClose()
+  }
+
+  const applyCaptionInstruction = async () => {
+    if (!captionEditInstruction.trim()) {
+      showError('Please describe what you want Leo to change before applying the prompt.')
+      return
+    }
+
+    setIsApplyingInstruction(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) {
+        throw new Error('Authentication required to apply the prompt.')
+      }
+
+      const response = await fetch(`${API_BASE_URL}/content/ai/edit-content`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          content: captionEditorValue,
+          instruction: captionEditInstruction
+        })
+      })
+
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(errorText || 'Failed to apply the prompt.')
+      }
+
+      const data = await response.json()
+      if (data?.edited_content) {
+        setCaptionEditorValue(data.edited_content)
+        showSuccess('Caption updated using your prompt.')
+      } else {
+        showError('AI edit returned no updated content.')
+      }
+    } catch (error) {
+      showError('Error applying prompt: ' + (error?.message || 'Unknown error'))
+    } finally {
+      setIsApplyingInstruction(false)
+    }
+  }
+
+  const fetchPostsByDateFilter = useCallback(async ({ messageId, date, platform, status }) => {
+    if (!date) {
+      setDateFilterState(prev => prev.messageId === messageId ? { ...prev, date: '', posts: [], loading: false, error: '' } : prev)
+      return
+    }
+
+    setDateFilterState({
+      messageId,
+      date,
+      status,
+      posts: [],
+      loading: true,
+      error: ''
+    })
+
+    try {
+      const statusParam = status && status !== 'all' ? status : null
+      const response = await contentAPI.getContentByDate(date, platform, statusParam)
+
+      setDateFilterState(prev => {
+        if (prev.messageId !== messageId) return prev
+        return {
+          ...prev,
+          posts: response?.data || [],
+          loading: false,
+          error: response?.error || ''
+        }
+      })
+    } catch (error) {
+      setDateFilterState(prev => {
+        if (prev.messageId !== messageId) return prev
+        return {
+          ...prev,
+          posts: [],
+          loading: false,
+          error: error.message || 'Failed to load posts for this date.'
+        }
+      })
+    }
+  }, [])
+
+  const handleDateChange = (message, newDate, platform) => {
+    if (!newDate) {
+      setDateFilterState(prev => prev.messageId === message.id ? { ...prev, date: '', posts: [], error: '', loading: false, status: 'all' } : prev)
+      return
+    }
+    const payloadStatus = message.available_posts?.[0]?.status || message.content_data?.status || dateFilterState.status || 'all'
+    fetchPostsByDateFilter({ messageId: message.id, date: newDate, status: payloadStatus, platform })
+  }
+
+  const clearDateFilter = () => {
+    setDateFilterState({
+      messageId: null,
+      date: '',
+      status: 'all',
+      posts: [],
+      loading: false,
+      error: ''
+    })
+  }
 
   // Cache key for localStorage
   const getCacheKey = () => {
@@ -1616,6 +1789,17 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
     })
   }
 
+  const formatDate = (dateString) => {
+    if (!dateString) return ''
+    const date = new Date(dateString)
+    if (Number.isNaN(date.getTime())) return ''
+    return date.toLocaleDateString([], {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    })
+  }
+
   // Expose loadConversations method via ref
   React.useImperativeHandle(ref, () => ({
     loadConversations: (messages) => {
@@ -2047,6 +2231,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                       </div>
                     )}
                     
+<<<<<<< HEAD
                     {/* Clickable Options */}
                     {/* Social Media Post Card */}
                     {message.content_data && (
@@ -2141,12 +2326,75 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                                           +{message.content_data.images.length - 4}
                                         </div>
                                       )}
+=======
+                    {/* Date Filter Panel (shown whenever posts are available for the message) */}
+                    {(() => {
+                      const baseHasPostData = (message.available_posts && message.available_posts.length > 0) || (message.content_data && message.content_data.post_id)
+                      const isFilteringCurrentMessage = dateFilterState.messageId === message.id
+                      const platformForFilter = (message.available_posts && message.available_posts[0]?.platform) || message.content_data?.platform
+                      const showDatePanel = baseHasPostData || isFilteringCurrentMessage
+
+                      if (!showDatePanel) return null
+
+                      return (
+                        <div className="mt-3 mb-4 bg-white border border-gray-200 rounded-2xl px-4 py-3 shadow-sm space-y-3">
+                          <div className="flex flex-wrap gap-4 items-end">
+                            <div className="flex flex-col">
+                              <label className="text-xs font-medium text-gray-500 mb-1">Select a date</label>
+                              <input
+                                type="date"
+                                value={isFilteringCurrentMessage ? dateFilterState.date : ''}
+                                onChange={(e) => handleDateChange(message, e.target.value, platformForFilter)}
+                                className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:border-purple-500 focus:ring-2 focus:ring-purple-50"
+                              />
+                            </div>
+                            {isFilteringCurrentMessage && dateFilterState.date && (
+                              <button
+                                type="button"
+                                onClick={clearDateFilter}
+                                className="text-purple-600 text-xs font-semibold hover:underline"
+                              >
+                                Clear filter
+                              </button>
+                            )}
+                          </div>
+
+                          {isFilteringCurrentMessage && (
+                            <div className="space-y-2 text-sm text-gray-600">
+                              {dateFilterState.loading && (
+                                <p>Loading posts for {dateFilterState.date}...</p>
+                              )}
+                              {dateFilterState.error && (
+                                <p className="text-xs text-red-500">{dateFilterState.error}</p>
+                              )}
+                              {!dateFilterState.loading && !dateFilterState.error && dateFilterState.posts.length === 0 && dateFilterState.date && (
+                                <p>No posts were found for {formatDate(dateFilterState.date)}.</p>
+                              )}
+                              {dateFilterState.posts.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  {dateFilterState.posts.slice(0, 4).map((post) => (
+                                    <div key={post.id} className="border border-gray-200 rounded-lg p-3 bg-white shadow-sm flex flex-col gap-1">
+                                      <div className="text-xs text-gray-500 uppercase font-semibold flex items-center justify-between">
+                                        <span>{post.platform || 'Platform'}</span>
+                                        <span className="capitalize">{post.status || 'Status'}</span>
+                                      </div>
+                                      <p className="text-sm font-semibold text-gray-900 line-clamp-2">
+                                        {post.title || post.content || 'Untitled post'}
+                                      </p>
+                                      <button
+                                        onClick={() => handleViewContent(post)}
+                                        className="text-purple-600 text-xs font-semibold hover:underline text-left"
+                                      >
+                                        View & edit
+                                      </button>
+>>>>>>> b890131 (Add AI caption editing, image editor integration, date filtering, and migrate to created_content table)
                                     </div>
                                   ))}
                                 </div>
                               )}
                             </div>
                           )}
+<<<<<<< HEAD
 
                           {/* Post Actions */}
                           <div className="px-4 py-3 border-b border-gray-200">
@@ -2164,6 +2412,110 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                               <button className="hover:opacity-70 transition-opacity">
                                 <Bookmark className="w-6 h-6 text-gray-800" />
                               </button>
+=======
+                        </div>
+                      )
+                    })()}
+
+                    {/* Unified Post Cards Display - Show last 4 posts in elegant card grid */}
+                    {(() => {
+                      // Collect all posts from available_posts or content_data
+                      let basePosts = []
+                      
+                      // Priority 1: Use available_posts if available (multiple posts)
+                      if (message.available_posts && Array.isArray(message.available_posts) && message.available_posts.length > 0) {
+                        basePosts = message.available_posts.slice(-4)
+                      } 
+                      // Priority 2: Use content_data if it has post_id (single post)
+                      else if (message.content_data && message.content_data.post_id) {
+                        basePosts = [{
+                          id: message.content_data.post_id,
+                          title: message.content_data.title,
+                          content: message.content_data.content,
+                          images: message.content_data.images || [],
+                          platform: message.content_data.platform,
+                          hashtags: message.content_data.hashtags || [],
+                          status: message.content_data.status
+                        }]
+                      }
+
+                      const isFilteringCurrentMessage = dateFilterState.messageId === message.id && dateFilterState.posts.length > 0
+                      const postsToDisplay = isFilteringCurrentMessage ? dateFilterState.posts : basePosts
+                      const getPostImageUrl = (post) => post.images?.[0] || post.media_url || post.primary_image_url || post.image_url || ''
+                      
+                      // Show cards if we have posts
+                      if (postsToDisplay.length > 0) {
+                        return (
+                          <div className="mt-3 mb-4">
+                            <div className="grid grid-cols-2 gap-3">
+                              {postsToDisplay.map((post, index) => {
+                                const imageUrl = getPostImageUrl(post)
+                                return (
+                                  <div
+                                    key={post.id || index}
+                                    onClick={(e) => {
+                                      e.preventDefault()
+                                      e.stopPropagation()
+                                      setSelectedPost(post)
+                                      setShowPostModal(true)
+                                    }}
+                                    className="bg-white border border-gray-200 rounded-lg shadow-sm cursor-pointer hover:border-purple-400 hover:shadow-md transition-all overflow-hidden group"
+                                  >
+                                    {/* Post Image */}
+                                    <div className="relative w-full aspect-square bg-gray-100">
+                                      {imageUrl ? (
+                                        <img
+                                          src={imageUrl}
+                                          alt={post.title || 'Post'}
+                                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                                          onError={(e) => {
+                                            e.target.style.display = 'none'
+                                          }}
+                                        />
+                                      ) : (
+                                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-purple-100 to-pink-100">
+                                          <Image className="w-8 h-8 text-gray-400" />
+                                        </div>
+                                      )}
+                                      {/* Platform Badge */}
+                                      {post.platform && (
+                                        <div className="absolute top-2 right-2 px-2 py-1 bg-black/60 backdrop-blur-sm rounded-full">
+                                          <span className="text-white text-xs font-medium capitalize">
+                                            {post.platform}
+                                          </span>
+                                        </div>
+                                      )}
+                                    </div>
+                                    
+                                    {/* Post Content */}
+                                    <div className="p-3">
+                                      {post.title && (
+                                        <h4 className="font-semibold text-sm text-gray-900 truncate mb-1">
+                                          {post.title}
+                                        </h4>
+                                      )}
+                                      {post.content && (
+                                        <p className="text-xs text-gray-600 line-clamp-2 mb-2">
+                                          {post.content}
+                                        </p>
+                                      )}
+                                      {post.hashtags && Array.isArray(post.hashtags) && post.hashtags.length > 0 && (
+                                        <div className="flex flex-wrap gap-1">
+                                          {post.hashtags.slice(0, 2).map((tag, tagIdx) => (
+                                            <span key={tagIdx} className="text-xs text-purple-600">
+                                              #{tag.replace('#', '')}
+                                            </span>
+                                          ))}
+                                          {post.hashtags.length > 2 && (
+                                            <span className="text-xs text-gray-400">+{post.hashtags.length - 2}</span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+>>>>>>> b890131 (Add AI caption editing, image editor integration, date filtering, and migrate to created_content table)
                             </div>
                           </div>
 
@@ -2730,6 +3082,268 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
           vertical-align: baseline;
         }
       `}</style>
+<<<<<<< HEAD
+=======
+      
+      <ChatbotImageEditor
+        isOpen={showImageEditor}
+        onClose={handleImageEditorClose}
+        postContent={editingPostData?.content || ''}
+        inputImageUrl={getEditingPostImageUrl()}
+        onImageSaved={handleImageSaved}
+        postId={editingPostId}
+      />
+
+      {/* Caption/Blog Editor Modal */}
+      {showCaptionEditor && editingPostId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl m-4 max-h-[90vh] overflow-y-auto">
+            <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between z-10">
+              <h2 className="text-xl font-bold text-gray-900">
+                {editingTask === 'blog' ? 'Edit Blog Content' : 'Edit Caption'}
+              </h2>
+              <button
+                onClick={resetCaptionEditorState}
+                className="text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+            <div className="p-6">
+              <textarea
+                value={captionEditorValue}
+                onChange={(e) => setCaptionEditorValue(e.target.value)}
+                placeholder={editingTask === 'blog' ? "Enter your blog content (HTML supported)..." : "Enter your caption..."}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent font-mono text-sm resize-y overflow-y-auto"
+                rows={editingTask === 'blog' ? 20 : 6}
+                style={{
+                  minHeight: editingTask === 'blog' ? 320 : 140,
+                  maxHeight: editingTask === 'blog' ? 420 : 220
+                }}
+              />
+              <div className="mt-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-medium text-gray-700">
+                    {editingTask === 'blog' ? 'Ask Leo to refine this blog' : 'Ask Leo to adjust this caption'}
+                  </p>
+                  <span className="text-xs text-gray-500">Optional</span>
+                </div>
+                <textarea
+                  value={captionEditInstruction}
+                  onChange={(e) => setCaptionEditInstruction(e.target.value)}
+                  placeholder={`Describe how you want this ${editingTask === 'blog' ? 'blog' : 'caption'} to change...`}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent text-sm"
+                  rows={3}
+                />
+                <button
+                  type="button"
+                  onClick={applyCaptionInstruction}
+                  disabled={isApplyingInstruction || !captionEditInstruction.trim()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isApplyingInstruction ? 'Applying prompt...' : 'Apply prompt'}
+                </button>
+              </div>
+              <div className="flex gap-3 mt-4">
+                <button
+                  onClick={async () => {
+                    try {
+                      const { data: { session } } = await supabase.auth.getSession()
+                      
+                      // Use different endpoint based on content type
+                      let endpoint
+                      if (editingTask === 'blog' || editingPostData?.content_type === 'blog') {
+                        endpoint = `${API_BASE_URL}/blogs/${editingPostId}/content`
+                      } else {
+                        endpoint = `${API_BASE_URL}/content/posts/${editingPostId}/caption`
+                      }
+                      
+                      const response = await fetch(endpoint, {
+                        method: 'PUT',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          'Authorization': `Bearer ${session?.access_token}`
+                        },
+                        body: JSON.stringify({
+                          content: captionEditorValue
+                        })
+                      })
+                      if (!response.ok) {
+                        const errorText = await response.text()
+                        throw new Error(errorText || 'Failed to update content')
+                      }
+                      showSuccess(editingTask === 'blog' ? 'Blog content updated successfully!' : 'Caption updated successfully!')
+                      resetCaptionEditorState()
+                    } catch (error) {
+                      showError('Error updating content: ' + error.message)
+                    }
+                  }}
+                  className="flex-1 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700"
+                >
+                  Save
+                </button>
+                <button
+                onClick={resetCaptionEditorState}
+                  className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Post Detail Modal - Overlay with Edit Buttons */}
+      {showPostModal && selectedPost && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" onClick={() => {
+          setShowPostModal(false)
+          setSelectedPost(null)
+        }}>
+          <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-center p-4 border-b border-gray-200 sticky top-0 bg-white z-10">
+              <h3 className="text-lg font-semibold text-gray-800">
+                {selectedPost.title || 'Post Details'}
+              </h3>
+              <button
+                onClick={() => {
+                  setShowPostModal(false)
+                  setSelectedPost(null)
+                }}
+                className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            
+            <div className="p-6 space-y-4">
+              {/* Post Images */}
+              {selectedPost.images && selectedPost.images.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="font-medium text-gray-700 mb-2">Images:</h4>
+                  <div className="grid grid-cols-2 gap-2">
+                    {selectedPost.images.map((img, idx) => (
+                      <img
+                        key={idx}
+                        src={img}
+                        alt={`Post image ${idx + 1}`}
+                        className="w-full h-48 object-cover rounded-lg"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              {/* Post Content */}
+              {selectedPost.content && (
+                <div>
+                  <h4 className="font-medium text-gray-700 mb-2">Content:</h4>
+                  <p className="text-gray-600 whitespace-pre-wrap">{selectedPost.content}</p>
+                </div>
+              )}
+              
+              {/* Post Hashtags */}
+              {selectedPost.hashtags && selectedPost.hashtags.length > 0 && (
+                <div>
+                  <h4 className="font-medium text-gray-700 mb-2">Hashtags:</h4>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedPost.hashtags.map((tag, idx) => (
+                      <span key={idx} className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-sm">
+                        #{tag.replace('#', '')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              {/* Post Platform & Status */}
+              <div className="flex gap-4 text-sm">
+                {selectedPost.platform && (
+                  <div>
+                    <span className="text-gray-500">Platform: </span>
+                    <span className="font-medium text-gray-700 capitalize">{selectedPost.platform}</span>
+                  </div>
+                )}
+                {selectedPost.status && (
+                  <div>
+                    <span className="text-gray-500">Status: </span>
+                    <span className="font-medium text-gray-700 capitalize">{selectedPost.status}</span>
+                  </div>
+                )}
+              </div>
+              
+              {/* Edit Buttons - Only shown in modal */}
+              <div className="pt-4 border-t border-gray-200 space-y-3">
+                <p className="text-sm font-medium text-gray-700 mb-3">What would you like to edit?</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={async (e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      if (selectedPost.id) {
+                        openImageEditorForPost(selectedPost)
+                        setShowPostModal(false)
+                        setSelectedPost(null)
+                      }
+                    }}
+                    className="flex items-center justify-center gap-2 px-4 py-3 bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 transition-colors font-medium"
+                  >
+                    <Image className="w-5 h-5" />
+                    Edit Image
+                  </button>
+                  {selectedPost.content_type === 'blog' ? (
+                    <button
+                      onClick={async (e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (selectedPost.id) {
+                          setEditingPostId(selectedPost.id)
+                          setEditingTask('blog')
+                          setEditingPostData(selectedPost)
+                          setCaptionEditorValue(selectedPost.content || '')
+                          setCaptionEditInstruction('')
+                          setIsApplyingInstruction(false)
+                          setShowCaptionEditor(true)
+                          setShowPostModal(false)
+                          setSelectedPost(null)
+                        }
+                      }}
+                      className="flex items-center justify-center gap-2 px-4 py-3 bg-green-100 text-green-700 rounded-lg hover:bg-green-200 transition-colors font-medium"
+                    >
+                      <FileText className="w-5 h-5" />
+                      Edit Blog
+                    </button>
+                  ) : (
+                    <button
+                      onClick={async (e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (selectedPost.id) {
+                          setEditingPostId(selectedPost.id)
+                          setEditingTask('caption')
+                          setEditingPostData(selectedPost)
+                          setCaptionEditorValue(selectedPost.content || '')
+                          setCaptionEditInstruction('')
+                          setIsApplyingInstruction(false)
+                          setShowCaptionEditor(true)
+                          setShowPostModal(false)
+                          setSelectedPost(null)
+                        }
+                      }}
+                      className="flex items-center justify-center gap-2 px-4 py-3 bg-blue-100 text-blue-700 rounded-lg hover:bg-blue-200 transition-colors font-medium"
+                    >
+                      <Edit className="w-5 h-5" />
+                      Edit Caption
+                    </button>
+                  )}
+                </div>
+              </div>
+              
+            </div>
+          </div>
+        </div>
+      )}
+>>>>>>> b890131 (Add AI caption editing, image editor integration, date filtering, and migrate to created_content table)
     </div>
   )
 })

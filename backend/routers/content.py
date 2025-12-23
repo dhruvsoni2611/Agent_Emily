@@ -220,11 +220,16 @@ async def get_all_content(
 
         formatted_content = []
         for item in content_items:
+            # Normalize platform name to lowercase for consistent filtering
+            platform = item.get("platform", "unknown")
+            if isinstance(platform, str):
+                platform = platform.lower().strip()
+            
             formatted_item = {
                 "id": item["id"],
                 "title": item.get("title", "Untitled"),
                 "content": item.get("content", ""),
-                "platform": item.get("platform", "unknown"),
+                "platform": platform,
                 "scheduled_at": item.get("created_at"),
                 "status": item.get("status", "generated"),
                 "created_at": item.get("created_at"),
@@ -299,7 +304,10 @@ async def get_content_by_date(
         # Format response
         formatted_content = []
         for item in content_items:
+            # Normalize platform name to lowercase for consistent filtering
             platform_value = item.get("platform", "unknown")
+            if isinstance(platform_value, str):
+                platform_value = platform_value.lower().strip()
             
             formatted_item = {
                 "id": item["id"],

@@ -1480,6 +1480,408 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
         
         return state
     
+    def handle_editing_manager(self, state: IntentBasedChatbotState) -> IntentBasedChatbotState:
+        """Handle editing manager intent"""
+        try:
+            from agents.tools.Emily_editing_manager import execute_editing_operation, _check_platform_connection
+            
+            logger.info("=" * 80)
+            logger.info("🎯 HANDLING EDITING MANAGER INTENT")
+            logger.info("=" * 80)
+            
+            # Get the partial payload dictionary (not validated yet)
+            partial_payload = state.get("partial_payload", {})
+            logger.info(f"📦 Partial Payload: {json.dumps(partial_payload, indent=2, default=str)}")
+            
+            editing_dict = partial_payload.get("editing")
+            logger.info(f"📝 Editing Dict: {json.dumps(editing_dict, indent=2, default=str) if editing_dict else None}")
+            
+            # Check connection status (inform user but don't block flow)
+            if editing_dict and editing_dict.get("source") == "social_media":
+                platform = editing_dict.get("platform")
+                if platform:
+                    platform_value = platform[0] if isinstance(platform, list) else platform
+                    is_connected = _check_platform_connection(state["user_id"], platform_value)
+                    logger.info(f"🔍 Connection check - platform: {platform_value}, connected: {is_connected}")
+                    if not is_connected:
+                        # Store connection requirement but don't block - user can continue
+                        state["needs_connection"] = True
+                        state["connection_platform"] = platform_value
+                        logger.info(f"ℹ️ Connection not found for {platform_value}, but allowing flow to continue")
+            
+            if not editing_dict:
+                # Check if user mentioned "post" in the query - if so, auto-set source to social_media
+                current_query = state.get("current_query", "").lower()
+                if "post" in current_query and "blog" not in current_query:
+                    # User mentioned "post" without "blog", so it's social media
+                    editing_dict = {"source": "social_media"}
+                    partial_payload["editing"] = editing_dict
+                    logger.info("✅ Auto-detected 'post' in query, setting source to 'social_media'")
+                else:
+                    state["response"] = "I'd love to help you edit your content! Are you looking to edit a social media post or a blog post?"
+                    state["needs_clarification"] = True
+                    return state
+            
+            # Check for missing required fields based on EditingManagerPayload order
+            # Priority follows the order: source -> platform -> status -> edit_task -> post_id -> date
+            missing_fields = []
+            
+            # Priority 1: source
+            if not editing_dict.get("source"):
+                # Check if user mentioned "post" in current or previous queries
+                current_query = state.get("current_query", "").lower()
+                conversation_history = state.get("conversation_history", [])
+                has_post_mention = "post" in current_query and "blog" not in current_query
+                
+                # Check recent conversation history for "post" mention
+                if not has_post_mention and conversation_history:
+                    for msg in conversation_history[-3:]:  # Check last 3 messages
+                        content = msg.get("content", "").lower()
+                        if "post" in content and "blog" not in content:
+                            has_post_mention = True
+                            break
+                
+                if has_post_mention:
+                    # User mentioned "post" without "blog", auto-set to social_media
+                    editing_dict["source"] = "social_media"
+                    partial_payload["editing"] = editing_dict
+                    logger.info("✅ Auto-detected 'post' in conversation, setting source to 'social_media'")
+                else:
+                    missing_fields.append({
+                        "field": "source",
+                        "question": "What type of content would you like to edit? Are you editing a social media post or a blog post?",
+                        "options": ["social_media", "blog"],
+                        "priority": 1
+                    })
+            
+            # Priority 2: platform
+            if not editing_dict.get("platform"):
+                # Get the source to determine which platforms to show
+                source = editing_dict.get("source")
+                
+                if source == "social_media":
+                    # For social media: include Twitter, exclude WordPress
+                    platform_options = ["facebook", "instagram", "youtube", "linkedin", "twitter", "pinterest"]
+                    platform_question = "Which platform is this content on? Are you looking at Facebook, Instagram, YouTube, LinkedIn, Twitter, or Pinterest?"
+                elif source == "blog":
+                    # For blog: only WordPress
+                    platform_options = ["wordpress"]
+                    platform_question = "Which platform is this blog on? Are you looking at WordPress?"
+                else:
+                    # If source not set yet, show all options (will be filtered once source is determined)
+                    platform_options = ["facebook", "instagram", "youtube", "linkedin", "twitter", "pinterest", "wordpress"]
+                    platform_question = "Which platform is this content on? Are you looking at Facebook, Instagram, YouTube, LinkedIn, Twitter, Pinterest, or WordPress?"
+                
+                missing_fields.append({
+                    "field": "platform",
+                    "question": platform_question,
+                    "options": platform_options,
+                    "priority": 2
+                })
+            else:
+                # Platform is already selected - check connection status (inform but don't block)
+                source = editing_dict.get("source")
+                if source == "social_media":
+                    platform = editing_dict.get("platform")
+                    if platform:
+                        # Get the first platform if it's a list
+                        platform_value = platform[0] if isinstance(platform, list) else platform
+                        is_connected = _check_platform_connection(state["user_id"], platform_value)
+                        logger.info(f"🔍 Early connection check for {platform_value}: {is_connected}")
+                        if not is_connected:
+                            # Store connection requirement but allow flow to continue
+                            state["needs_connection"] = True
+                            state["connection_platform"] = platform_value
+                            logger.info(f"ℹ️ Connection not found for {platform_value}, but allowing flow to continue")
+            
+            # Priority 3: status
+            if not editing_dict.get("status"):
+                missing_fields.append({
+                    "field": "status",
+                    "question": "What's the current status of this content? Is it a draft or scheduled?",
+                    "options": ["draft", "scheduled"],
+                    "priority": 3
+                })
+            else:
+                # Status is selected - continue to next field
+                pass
+            
+            # Priority 4: edit_task
+            # NOTE: edit_task is NOT asked here - it's determined when user clicks "Edit Image" or "Edit Caption" in the modal
+            # We fetch and display posts first, then user selects what to edit by clicking buttons in the modal
+            # edit_task will be set when user clicks a post and selects an edit option
+            editing_dict = partial_payload.get("editing", {})
+            if not editing_dict.get("edit_task"):
+                # Don't ask for edit_task here - let user click post first and select edit option in modal
+                logger.info(f"ℹ️ edit_task not set yet - will be determined when user clicks edit button in modal")
+                # Don't add to missing_fields - we'll fetch posts first and let user select edit option in modal
+            
+            # Priority 5: post_id
+            # Check if user message contains post_id (from clicked post)
+            current_query = state.get("current_query", "")
+            if "post_id:" in current_query.lower():
+                # Extract post_id from query
+                import re
+                post_id_match = re.search(r'post_id:\s*([a-f0-9-]+)', current_query, re.IGNORECASE)
+                if post_id_match:
+                    post_id = post_id_match.group(1)
+                    editing_dict["post_id"] = post_id
+                    partial_payload["editing"] = editing_dict
+                    logger.info(f"✅ Extracted post_id from query: {post_id}")
+            
+            if not editing_dict.get("post_id"):
+                # Don't ask for post_id - we'll fetch by platform/status instead
+                # Only ask if we have platform and status but no post_id
+                if editing_dict.get("platform") and editing_dict.get("status"):
+                    # We have platform and status, can fetch post - don't ask for post_id
+                    pass
+                else:
+                    # Missing platform or status, will be asked in earlier priority
+                    pass
+            
+            # Priority 6: date (optional, only needed for scheduling)
+            # We'll check this after other fields if status is "scheduled"
+            if editing_dict.get("status") == "scheduled" and not editing_dict.get("date"):
+                missing_fields.append({
+                    "field": "date",
+                    "question": "When is this content scheduled for? Please provide the date and time.",
+                    "options": None,
+                    "priority": 6
+                })
+            
+            # Sort by priority
+            missing_fields.sort(key=lambda x: x.get("priority", 999))
+            
+            logger.info(f"Missing fields for editing_manager: {missing_fields}")
+            
+            # Fetch posts as soon as we have source, platform, and status (before asking for edit_task)
+            # This allows posts to be displayed immediately when user provides platform and status
+            source = editing_dict.get("source")
+            platform = editing_dict.get("platform")
+            status = editing_dict.get("status")
+            
+            # Auto-set source based on platform if source is not set
+            if platform and not source:
+                platform_value = platform[0] if isinstance(platform, list) else platform
+                platform_value_lower = platform_value.lower().strip() if platform_value else None
+                
+                if platform_value_lower == "wordpress":
+                    # WordPress platform implies blog source
+                    source = "blog"
+                    editing_dict["source"] = source
+                    partial_payload["editing"] = editing_dict
+                    logger.info(f"✅ Auto-set source to 'blog' because platform is wordpress")
+                else:
+                    # Other platforms imply social_media source
+                    source = "social_media"
+                    editing_dict["source"] = source
+                    partial_payload["editing"] = editing_dict
+                    logger.info(f"✅ Auto-set source to 'social_media' because platform is set: {platform}")
+            
+            logger.info(f"🔍 Post fetching check - source: {source}, platform: {platform}, status: {status}")
+            
+            # For blogs, we can fetch even without platform (since all blogs are WordPress)
+            # For social media, we need platform
+            can_fetch = False
+            if source == "blog":
+                # For blogs, we only need source and status (platform is always wordpress)
+                # Check if status is not None and not empty string
+                has_status = status is not None and status != "" and str(status).strip() != ""
+                can_fetch = source and has_status
+                logger.info(f"🔍 Blog fetch check - source: {source}, status: {status} (type: {type(status).__name__}), has_status: {has_status}, can_fetch: {can_fetch}")
+                if can_fetch:
+                    # Set platform to wordpress if not set
+                    if not platform:
+                        platform = ["wordpress"]
+                        editing_dict["platform"] = platform
+                        partial_payload["editing"] = editing_dict
+                        logger.info(f"✅ Auto-set platform to 'wordpress' for blog source")
+            else:
+                # For social media, we need source, platform, and status
+                has_status = status is not None and str(status).strip() != ""
+                has_platform = platform is not None
+                can_fetch = source and has_platform and has_status
+                logger.info(f"🔍 Social media fetch check - source: {source}, platform: {platform}, status: {status}, can_fetch: {can_fetch}")
+            
+            if can_fetch:
+                try:
+                    from agents.tools.Emily_editing_manager import _fetch_posts_for_editing
+                    
+                    # For blogs, platform is always wordpress (can be None in editing_dict)
+                    # For social media, we need the actual platform value
+                    if source == "blog":
+                        platform_value = "wordpress"  # Always wordpress for blogs
+                    else:
+                        platform_value = platform[0] if isinstance(platform, list) else platform
+                    
+                    logger.info(f"🔍 Fetching posts for display - source: {source}, platform: {platform_value}, status: {status}")
+                    
+                    # Fetch multiple posts (up to 4) for selection
+                    # IMPORTANT: Only pass date if user explicitly selected it - do NOT include date in query otherwise
+                    date_value = editing_dict.get("date")  # Will be None if not provided
+                    available_posts = _fetch_posts_for_editing(state["user_id"], source, platform_value, status, date=date_value)
+                    
+                    if available_posts and len(available_posts) > 0:
+                        # Store posts in available_posts for frontend to display
+                        state["available_posts"] = available_posts
+                        
+                        logger.info(f"✅ SUCCESS: Fetched {len(available_posts)} {'blog' if source == 'blog' else 'post'}(s) for display")
+                        logger.info(f"📋 {'Blog' if source == 'blog' else 'Post'} details:")
+                        for idx, post in enumerate(available_posts, 1):
+                            logger.info(f"   {idx}. Title: '{post.get('title', 'Untitled')}', ID: {post.get('id', 'N/A')}, Type: {post.get('content_type', 'N/A')}")
+                        logger.info(f"📤 Setting available_posts in state: {len(available_posts)} items")
+                    else:
+                        logger.warning(f"⚠️ No {'blogs' if source == 'blog' else 'posts'} found for source: {source}, platform: {platform_value}, status: {status}")
+                        logger.warning(f"⚠️ available_posts will be empty - frontend will not display any {'blogs' if source == 'blog' else 'posts'}")
+                except Exception as e:
+                    logger.error(f"❌ Error fetching posts for display: {e}", exc_info=True)
+            else:
+                if source == "blog":
+                    has_status = status is not None and status != "" and str(status).strip() != ""
+                    logger.info(f"⚠️ Cannot fetch blogs yet")
+                    logger.info(f"   Current values - source: {source}, status: '{status}' (type: {type(status).__name__})")
+                    if not source:
+                        logger.info(f"   ❌ Missing: source")
+                    if not has_status:
+                        if status is None:
+                            logger.info(f"   ❌ Missing: status (status is None)")
+                        elif status == "":
+                            logger.info(f"   ❌ Missing: status (status is empty string)")
+                        else:
+                            logger.info(f"   ❌ Missing: status (status value: '{status}')")
+                else:
+                    has_status = status is not None and status != "" and str(status).strip() != ""
+                    has_platform = platform is not None
+                    logger.info(f"⚠️ Cannot fetch posts yet")
+                    logger.info(f"   Current values - source: {source}, platform: {platform}, status: '{status}'")
+                    if not source:
+                        logger.info(f"   ❌ Missing: source")
+                    if not has_platform:
+                        logger.info(f"   ❌ Missing: platform")
+                    if not has_status:
+                        logger.info(f"   ❌ Missing: status")
+            
+            if missing_fields:
+                question = self._generate_clarifying_question(missing_fields, "editing_manager")
+                field_info = missing_fields[0]
+                
+                # Normal flow - set question and options
+                state["response"] = question
+                state["options"] = field_info.get("options")
+                
+                state["needs_clarification"] = True
+                logger.info(f"Generated clarifying question: {question}")
+                logger.info(f"Options for frontend: {state['options']}")
+                return state
+            
+            # If all required fields are present, validate and execute
+            try:
+                # Normalize one more time to ensure structure is correct
+                normalized_payload = self._normalize_payload(partial_payload.copy())
+                logger.info("=" * 80)
+                logger.info("✅ ALL REQUIRED FIELDS PRESENT - VALIDATING PAYLOAD")
+                logger.info(f"📦 Normalized Payload: {json.dumps(normalized_payload, indent=2, default=str)}")
+                logger.info("=" * 80)
+                
+                intent_payload = IntentPayload(**normalized_payload)
+                payload = intent_payload.editing
+                
+                logger.info("=" * 80)
+                logger.info("✅ VALIDATED EDITING PAYLOAD:")
+                if payload:
+                    logger.info(json.dumps(payload.model_dump(), indent=2, default=str))
+                else:
+                    logger.info("Payload is None")
+                logger.info("=" * 80)
+                
+                if not payload:
+                    logger.error("Payload is None after validation")
+                    state["response"] = "I encountered an error: Editing payload is missing. Please try again."
+                    state["needs_clarification"] = True
+                    return state
+                
+                logger.info("All required fields present, validating and executing payload")
+                result = execute_editing_operation(payload, state["user_id"])
+            except Exception as validation_error:
+                import traceback
+                error_trace = traceback.format_exc()
+                logger.error(f"Validation error when all fields should be present: {validation_error}")
+                logger.error(f"Error traceback: {error_trace}")
+                logger.error(f"Partial payload that failed: {json.dumps(partial_payload, indent=2, default=str)}")
+                state["response"] = f"I encountered an error validating your request: {str(validation_error)}. Please try again or provide the information in a different way."
+                state["needs_clarification"] = True
+                return state
+            
+            if result.get("clarifying_question"):
+                state["response"] = result["clarifying_question"]
+                state["needs_clarification"] = True
+            elif result.get("needs_connection") or result.get("connection_required"):
+                # Platform connection required - inform user but allow flow to continue
+                connection_message = result.get("message", f"You need to connect your {result.get('platform', 'account')} account to edit posts. Please connect your {result.get('platform', 'account')} account first.")
+                state["response"] = connection_message
+                state["needs_clarification"] = False
+                state["needs_connection"] = True
+                state["connection_platform"] = result.get("platform")
+                # Don't clear partial payload - allow user to continue
+                logger.info("=" * 80)
+                logger.info("ℹ️ CONNECTION REQUIRED - Informing user but allowing flow to continue")
+                logger.info(f"   Platform: {result.get('platform')}")
+                logger.info(f"   Message: {connection_message}")
+                logger.info(f"   Result keys: {list(result.keys())}")
+                logger.info("=" * 80)
+            elif result.get("success") and result.get("data"):
+                # Store the structured content data in state for frontend (similar to content generation)
+                data = result["data"]
+                
+                # Ensure images is always a list
+                if "images" in data:
+                    if not isinstance(data["images"], list):
+                        data["images"] = [data["images"]] if data["images"] else []
+                    # Filter out any None or empty values
+                    data["images"] = [img for img in data["images"] if img and isinstance(img, str) and len(img) > 0]
+                
+                logger.info(f"📥 Received editing operation result:")
+                logger.info(f"  - Data keys: {list(data.keys())}")
+                logger.info(f"  - Title: {data.get('title')}")
+                logger.info(f"  - Content length: {len(data.get('content', ''))} chars")
+                logger.info(f"  - Hashtags: {data.get('hashtags')}")
+                logger.info(f"  - Images: {data.get('images')}")
+                logger.info(f"  - Images type: {type(data.get('images'))}")
+                logger.info(f"  - Images count: {len(data.get('images', []))}")
+                if data.get('images'):
+                    for idx, img_url in enumerate(data['images']):
+                        logger.info(f"    Image {idx + 1}: {img_url}")
+                logger.info(f"  - Platform: {data.get('platform')}")
+                logger.info(f"  - Post ID: {data.get('post_id')}")
+                logger.info(f"  - Edit Task: {data.get('edit_task')}")
+                
+                # Store in state (similar to content generation)
+                state["content_data"] = data
+                state["response"] = self._format_editing_response(data)
+                
+                logger.info(f"✅ Content data stored in state with {len(data.get('images', []))} image(s)")
+                state["needs_clarification"] = False
+            elif result.get("error"):
+                state["response"] = f"I encountered an error: {result['error']}"
+                state["needs_clarification"] = False
+            else:
+                state["response"] = "I've processed your editing request."
+                state["needs_clarification"] = False
+            
+            # Clear partial payload when complete
+            if not state.get("needs_clarification"):
+                state["partial_payload"] = None
+                
+        except Exception as e:
+            import traceback
+            error_trace = traceback.format_exc()
+            logger.error(f"Error in handle_editing_manager: {e}")
+            logger.error(f"Error traceback: {error_trace}")
+            state["response"] = f"I encountered an error while processing your editing request: {str(e)}. Please try again."
+            state["needs_clarification"] = True
+        
+        return state
+    
     def handle_general_talks(self, state: IntentBasedChatbotState) -> IntentBasedChatbotState:
         """Handle general conversational intent"""
         try:

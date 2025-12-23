@@ -310,13 +310,24 @@ const ContentDashboard = () => {
     fetchProfile()
   }, [user])
 
-  // Calculate content counts for all channels using scheduledContent
+  // Calculate content counts for all channels using both scheduledContent and allContent
   useEffect(() => {
-    if (availableChannels.length > 0 && scheduledContent) {
+    if (availableChannels.length > 0) {
       const counts = {}
+      // Combine scheduledContent and allContent for accurate counts
+      const allContentToCount = [
+        ...(scheduledContent || []),
+        ...(allContent || [])
+      ]
+      
+      // Remove duplicates by ID
+      const uniqueContent = Array.from(
+        new Map(allContentToCount.map(item => [item.id, item])).values()
+      )
+      
       for (const channel of availableChannels) {
         const normalizedChannel = channel.toLowerCase().trim()
-        const channelCount = scheduledContent.filter(content => {
+        const channelCount = uniqueContent.filter(content => {
           const contentPlatform = content.platform?.toLowerCase().trim() || ''
           return contentPlatform === normalizedChannel ||
             (normalizedChannel === 'twitter' && (contentPlatform === 'x' || contentPlatform === 'x (twitter)')) ||
@@ -330,7 +341,7 @@ const ContentDashboard = () => {
       }
       setChannelContentCounts(counts)
     }
-  }, [availableChannels, scheduledContent])
+  }, [availableChannels, scheduledContent, allContent])
 
   // Refresh content when generation completes or channel changes
   useEffect(() => {
@@ -538,8 +549,9 @@ const ContentDashboard = () => {
       const maxDates = 8
       let hasMoreData = true
       
-      // Normalize selected channel for comparison
-      const normalizedSelectedChannel = selectedChannel.toLowerCase()
+      // Normalize selected channel for comparison (ensure lowercase and trimmed)
+      const normalizedSelectedChannel = selectedChannel?.toLowerCase().trim() || ''
+      console.log(`🔍 Fetching content - Normalized selected channel: "${normalizedSelectedChannel}"`)
       
       // Fetch in batches to collect dates
       // Since backend returns newest first (desc), we fetch enough to likely get 8 oldest dates
@@ -637,8 +649,29 @@ const ContentDashboard = () => {
       filteredContent.push(...contentWithoutDates)
       
       console.log(`Filtered to ${filteredContent.length} items from ${selectedDates.length} dates for channel "${selectedChannel}"`)
+      console.log(`Content without dates: ${contentWithoutDates.length} items`)
+      console.log(`Content with dates: ${filteredContent.length - contentWithoutDates.length} items`)
+      console.log(`Total dates found: ${allDates.size}, Selected dates: ${selectedDates.length}`)
       console.log('Selected dates (oldest first):', selectedDates)
-      console.log('Sample content platforms:', filteredContent.slice(0, 3).map(c => ({ id: c.id, platform: c.platform })))
+      console.log('Sample content platforms:', filteredContent.slice(0, 3).map(c => ({ id: c.id, platform: c.platform, scheduled_at: c.scheduled_at })))
+      
+      // If no content found with date filtering, try showing all matched content regardless of date
+      if (filteredContent.length === 0) {
+        console.log(`⚠️ No content found with date filtering, checking if we have any matched content...`)
+        // Collect all matched content regardless of date
+        const allMatchedContent = []
+        for (const [date, contentList] of allDateToContentMap.entries()) {
+          allMatchedContent.push(...contentList)
+        }
+        allMatchedContent.push(...contentWithoutDates)
+        
+        if (allMatchedContent.length > 0) {
+          console.log(`✅ Found ${allMatchedContent.length} matched items, showing all regardless of date`)
+          filteredContent.push(...allMatchedContent)
+        } else {
+          console.log(`❌ No matched content found at all for channel "${selectedChannel}"`)
+        }
+      }
       
       // Update state asynchronously to avoid blocking
       setTimeout(() => {
@@ -688,8 +721,9 @@ const ContentDashboard = () => {
       const batchSize = 50
       let hasMoreData = true
       
-      // Normalize selected channel for comparison
-      const normalizedSelectedChannel = selectedChannel.toLowerCase()
+      // Normalize selected channel for comparison (ensure lowercase and trimmed)
+      const normalizedSelectedChannel = selectedChannel?.toLowerCase().trim() || ''
+      console.log(`🔍 Loading all content - Normalized selected channel: "${normalizedSelectedChannel}"`)
       
       // Fetch in batches to collect all dates
       const maxBatches = 20 // Fetch up to 20 batches (1000 items) to get all content
@@ -959,7 +993,9 @@ const ContentDashboard = () => {
     allContentLength: allContent.length,
     contentToDisplayLength: contentToDisplay.length,
     generating,
-    fetchingFreshData
+    fetchingFreshData,
+    fetchingContent,
+    allContentPlatforms: [...new Set(allContent.map(c => c.platform).filter(Boolean))]
   })
   
   // Filter content by selected channel
@@ -974,7 +1010,12 @@ const ContentDashboard = () => {
       }
       // Case-insensitive comparison with platform name variations
       const contentPlatform = content.platform?.toLowerCase().trim() || ''
-      const normalizedChannel = selectedChannel.toLowerCase().trim()
+      const normalizedChannel = selectedChannel?.toLowerCase().trim() || ''
+      
+      // Debug log for Instagram specifically
+      if (normalizedChannel === 'instagram' || contentPlatform === 'instagram') {
+        console.log(`🔍 Instagram filter check - contentPlatform: "${contentPlatform}", normalizedChannel: "${normalizedChannel}", match: ${contentPlatform === normalizedChannel}`)
+      }
       
       // Direct match
       if (contentPlatform === normalizedChannel) {
@@ -3160,15 +3201,17 @@ const ContentDashboard = () => {
                             <div className="flex flex-wrap gap-2">
                               {availableChannels.map((channel) => {
                                         const channelCount = channelContentCounts[channel] || 0
-                                        const isSelected = selectedChannel === channel
+                                        // Normalize both for comparison to handle case differences
+                                        const normalizedChannel = channel?.toLowerCase().trim() || ''
+                                        const normalizedSelectedChannel = selectedChannel?.toLowerCase().trim() || ''
+                                        const isSelected = normalizedChannel === normalizedSelectedChannel
                                         return (
-                                  <button
+                                  <div
                                             key={channel}
-                                            onClick={() => setSelectedChannel(channel)}
-                                    className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-all ${
+                                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-all ${
                                               isSelected 
                                         ? 'bg-purple-50 border-purple-300 shadow-sm'
-                                        : 'bg-gray-50 border-gray-200 hover:bg-gray-100 hover:border-gray-300'
+                                        : 'bg-gray-50 border-gray-200'
                                             }`}
                                           >
                                     <span className={`flex-shrink-0 w-5 h-5 flex items-center justify-center ${
@@ -3188,7 +3231,7 @@ const ContentDashboard = () => {
                                         ({channelCount})
                                       </span>
                                     )}
-                                  </button>
+                                  </div>
                                         )
                                       })}
                                     </div>
@@ -3197,6 +3240,20 @@ const ContentDashboard = () => {
                       </>
                     )}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Show message when channel is selected but no posts found */}
+            {selectedChannel && !fetchingContent && filteredContent.length === 0 && allContent.length === 0 && (
+              <div className="pl-10 mt-4">
+                <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 text-center">
+                  <p className="text-gray-600 text-sm">
+                    No posts found for {selectedChannel.charAt(0).toUpperCase() + selectedChannel.slice(1)}.
+                  </p>
+                  <p className="text-gray-500 text-xs mt-2">
+                    Create your first post to get started!
+                  </p>
                 </div>
               </div>
             )}

@@ -847,6 +847,42 @@ class ContentCreationAgent:
                 if post_response.data:
                     post_id = post_response.data[0]["id"]
                     
+                    # Also save to created_content table so posts are visible in suggestions
+                    try:
+                        # Get user_id from campaign
+                        campaign_data = self.supabase.table("content_campaigns").select("user_id").eq("id", campaign_id).execute()
+                        user_id = campaign_data.data[0]["user_id"] if campaign_data.data else None
+                        
+                        if user_id:
+                            images_array = []
+                            if post.metadata and isinstance(post.metadata, dict) and post.metadata.get("media_url"):
+                                images_array = [post.metadata.get("media_url")]
+                            
+                            created_content_data = {
+                                "user_id": user_id,
+                                "platform": post.platform,
+                                "content_type": post.post_type.value if hasattr(post.post_type, 'value') else str(post.post_type),
+                                "title": post.title,
+                                "content": post.content,
+                                "hashtags": post.hashtags,
+                                "images": images_array,
+                                "status": "generated",  # Draft posts are stored as "generated"
+                                "metadata": {
+                                    "post_id": post_id,
+                                    "campaign_id": campaign_id,
+                                    "generated_by": "content_creation_agent",
+                                    "scheduled_date": post.scheduled_date.isoformat() if hasattr(post.scheduled_date, 'isoformat') else str(post.scheduled_date),
+                                    "scheduled_time": post.scheduled_time.isoformat() if hasattr(post.scheduled_time, 'isoformat') else str(post.scheduled_time),
+                                    "original_status": "draft",
+                                    **(post.metadata if isinstance(post.metadata, dict) else {})
+                                }
+                            }
+                            
+                            self.supabase.table("created_content").insert(created_content_data).execute()
+                            logger.info(f"✅ Also saved post to created_content table for suggestions visibility")
+                    except Exception as e:
+                        logger.warning(f"⚠️ Failed to save to created_content table (post still saved to content_posts): {e}")
+                    
             
             # Update campaign progress
             self.supabase.table("content_campaigns").update({

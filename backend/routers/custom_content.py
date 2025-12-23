@@ -1101,6 +1101,34 @@ async def save_script_draft(
             state["script_id"] = script_post_id
             state["script_post_id"] = script_post_id
             logger.info(f"✅ Script saved to content_posts table with ID: {script_post_id}")
+            
+            # Also save to created_content table so scripts are visible in suggestions
+            try:
+                user_id = current_user.get("id")
+                if user_id and script_post_id:
+                    created_content_data = {
+                        "user_id": user_id,
+                        "platform": post_data.get("platform", "unknown"),
+                        "content_type": "video",
+                        "title": post_data.get("title", ""),
+                        "content": post_data.get("content", ""),
+                        "hashtags": post_data.get("hashtags", []),
+                        "images": [],
+                        "status": "generated",
+                        "metadata": {
+                            "post_id": script_post_id,
+                            "campaign_id": post_data.get("campaign_id"),
+                            "generated_by": "custom_content_agent",
+                            "is_script": True,
+                            "video_scripting": post_data.get("video_scripting"),
+                            **(post_data.get("metadata", {}) if isinstance(post_data.get("metadata"), dict) else {})
+                        }
+                    }
+                    
+                    custom_content_agent.supabase.table("created_content").insert(created_content_data).execute()
+                    logger.info(f"✅ Also saved script to created_content table for suggestions visibility")
+            except Exception as e:
+                logger.warning(f"⚠️ Failed to save script to created_content table: {e}")
         
         # Update state with script_post_id
         conversation_states[request.conversation_id] = state

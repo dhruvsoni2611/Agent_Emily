@@ -2039,6 +2039,40 @@ Return ONLY valid JSON, no markdown code blocks."""
                     final_post_data["carousel_images"] = all_carousel_images
                     state["final_post"] = final_post_data
                     
+                    # Also save to created_content table so posts are visible in chatbot editing
+                    try:
+                        # Map status: 'draft' -> 'generated', 'scheduled' -> 'generated'
+                        created_content_status = "generated" if status in ["draft", "scheduled"] else status
+                        
+                        created_content_data = {
+                            "user_id": user_id,
+                            "platform": platform,
+                            "content_type": "carousel",
+                            "title": generated_content.get("title", ""),
+                            "content": generated_content.get("content", ""),
+                            "hashtags": generated_content.get("hashtags", []),
+                            "images": all_carousel_images,  # Array of carousel image URLs
+                            "status": created_content_status,
+                            "metadata": {
+                                "post_id": post_id,  # Link back to content_posts
+                                "campaign_id": campaign_id,
+                                "generated_by": "custom_content_agent",
+                                "conversation_id": state["conversation_id"],
+                                "scheduled_date": scheduled_datetime.date().isoformat() if scheduled_datetime else None,
+                                "scheduled_time": scheduled_datetime.time().isoformat() if scheduled_datetime else None,
+                                "original_status": status,
+                                "carousel_images": all_carousel_images,
+                                "total_images": len(all_carousel_images),
+                                **post_data.get("metadata", {})
+                            }
+                        }
+                        
+                        created_content_result = self.supabase.table("created_content").insert(created_content_data).execute()
+                        logger.info(f"✅ Also saved carousel post to created_content table for chatbot visibility, created_content_id: {created_content_result.data[0]['id'] if created_content_result.data else 'unknown'}")
+                    except Exception as e:
+                        logger.warning(f"⚠️ Failed to save carousel to created_content table (post still saved to content_posts): {e}")
+                        # Don't fail the entire operation if created_content insert fails
+                    
                     # Save each carousel image to content_images table with image_order
                     for idx, image_url in enumerate(all_carousel_images):
                         try:
@@ -2233,6 +2267,42 @@ Return ONLY valid JSON, no markdown code blocks."""
             if result.data:
                 post_id = result.data[0]["id"]
                 state["final_post"] = result.data[0]
+                
+                # Also save to created_content table so posts are visible in chatbot editing
+                try:
+                    images_array = []
+                    if final_media_url:
+                        images_array = [final_media_url]
+                    
+                    # Map status: 'draft' -> 'generated', 'scheduled' -> 'generated'
+                    created_content_status = "generated" if status in ["draft", "scheduled"] else status
+                    
+                    created_content_data = {
+                        "user_id": user_id,
+                        "platform": platform,
+                        "content_type": post_type or content_type or "post",
+                        "title": generated_content.get("title", ""),
+                        "content": generated_content.get("content", ""),
+                        "hashtags": generated_content.get("hashtags", []),
+                        "images": images_array,
+                        "status": created_content_status,
+                        "metadata": {
+                            "post_id": post_id,  # Link back to content_posts
+                            "campaign_id": campaign_id,
+                            "generated_by": "custom_content_agent",
+                            "conversation_id": state["conversation_id"],
+                            "scheduled_date": scheduled_datetime.date().isoformat() if scheduled_datetime else None,
+                            "scheduled_time": scheduled_datetime.time().isoformat() if scheduled_datetime else None,
+                            "original_status": status,
+                            **post_data.get("metadata", {})
+                        }
+                    }
+                    
+                    created_content_result = self.supabase.table("created_content").insert(created_content_data).execute()
+                    logger.info(f"✅ Also saved post to created_content table for chatbot visibility, created_content_id: {created_content_result.data[0]['id'] if created_content_result.data else 'unknown'}")
+                except Exception as e:
+                    logger.warning(f"⚠️ Failed to save to created_content table (post still saved to content_posts): {e}")
+                    # Don't fail the entire operation if created_content insert fails
                 
                 # Also save image metadata to content_images table (temporary - for migration period)
                 if final_media_url:

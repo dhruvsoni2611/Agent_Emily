@@ -1480,6 +1480,39 @@ CRITICAL INSTRUCTIONS:
                         post_id = result.data[0]["id"]
                         saved_posts.append(post_id)
                         
+                        # Also save to created_content table so posts are visible in suggestions
+                        try:
+                            images_array = []
+                            if image_url:
+                                images_array = [image_url]
+                            
+                            created_content_status = "generated" if status in ["draft", "scheduled"] else status
+                            
+                            created_content_data = {
+                                "user_id": user_id,
+                                "platform": platform,
+                                "content_type": "post",
+                                "title": generated_title,
+                                "content": post_data.get("caption", ""),
+                                "hashtags": post_data.get("hashtags", []),
+                                "images": images_array,
+                                "status": created_content_status,
+                                "metadata": {
+                                    "post_id": post_id,
+                                    "campaign_id": campaign_id,
+                                    "generated_by": "content_from_drive_agent",
+                                    "scheduled_date": scheduled_datetime.date().isoformat(),
+                                    "scheduled_time": scheduled_datetime.time().isoformat(),
+                                    "original_status": status,
+                                    **post_record.get("metadata", {})
+                                }
+                            }
+                            
+                            self.supabase.table("created_content").insert(created_content_data).execute()
+                            logger.info(f"✅ Also saved drive post to created_content table for suggestions visibility")
+                        except Exception as e:
+                            logger.warning(f"⚠️ Failed to save drive post to created_content table (post still saved to content_posts): {e}")
+                        
                         # Register with scheduler if scheduled
                         if status == "scheduled":
                             try:

@@ -1785,37 +1785,14 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                 pass
             
             # Priority 4: edit_task
-            # Refresh editing_dict from partial_payload to ensure we have the latest values
+            # NOTE: edit_task is NOT asked here - it's determined when user clicks "Edit Image" or "Edit Caption" in the modal
+            # We fetch and display posts first, then user selects what to edit by clicking buttons in the modal
+            # edit_task will be set when user clicks a post and selects an edit option
             editing_dict = partial_payload.get("editing", {})
             if not editing_dict.get("edit_task"):
-                # Get the source to determine which edit_task options to show
-                source = editing_dict.get("source")
-                logger.info(f"🔍 Checking edit_task options - source value: '{source}', type: {type(source)}")
-                logger.info(f"📝 Full editing_dict: {json.dumps(editing_dict, indent=2, default=str)}")
-                
-                # Use explicit string comparison to ensure we match correctly
-                if source and str(source).strip() == "social_media":
-                    # For social media: exclude "blog" option
-                    edit_task_options = ["image", "caption"]
-                    edit_task_question = "What would you like to edit? Are you looking to change the image or caption?"
-                    logger.info(f"✅ Source is social_media - showing options: {edit_task_options}")
-                elif source and str(source).strip() == "blog":
-                    # For blog: exclude "caption" option
-                    edit_task_options = ["image", "blog"]
-                    edit_task_question = "What would you like to edit? Are you looking to change the image or blog content?"
-                    logger.info(f"✅ Source is blog - showing options: {edit_task_options}")
-                else:
-                    # If source not set yet, show all options (will be filtered once source is determined)
-                    edit_task_options = ["image", "caption", "blog"]
-                    edit_task_question = "What would you like to edit? Are you looking to change the image, caption, or blog content?"
-                    logger.info(f"⚠️ Source not set or invalid (value: '{source}') - showing all options: {edit_task_options}")
-                
-                missing_fields.append({
-                    "field": "edit_task",
-                    "question": edit_task_question,
-                    "options": edit_task_options,
-                    "priority": 4
-                })
+                # Don't ask for edit_task here - let user click post first and select edit option in modal
+                logger.info(f"ℹ️ edit_task not set yet - will be determined when user clicks edit button in modal")
+                # Don't add to missing_fields - we'll fetch posts first and let user select edit option in modal
             
             # Priority 5: post_id
             # Check if user message contains post_id (from clicked post)
@@ -1918,7 +1895,9 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                     logger.info(f"🔍 Fetching posts for display - source: {source}, platform: {platform_value}, status: {status}")
                     
                     # Fetch multiple posts (up to 4) for selection
-                    available_posts = _fetch_posts_for_editing(state["user_id"], source, platform_value, status)
+                    # IMPORTANT: Only pass date if user explicitly selected it - do NOT include date in query otherwise
+                    date_value = editing_dict.get("date")  # Will be None if not provided
+                    available_posts = _fetch_posts_for_editing(state["user_id"], source, platform_value, status, date=date_value)
                     
                     if available_posts and len(available_posts) > 0:
                         # Store posts in available_posts for frontend to display

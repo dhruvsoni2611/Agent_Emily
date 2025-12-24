@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -7,6 +7,7 @@ import { Send, User, Mic, Sparkles, Bot, Copy, Reply, Trash2, Heart, MessageCirc
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { socialMediaService } from '../services/socialMedia'
+import { contentAPI } from '../services/content'
 import ChatbotTemplateEditor from './ChatbotTemplateEditor'
 
 // Get API URL with proper fallback
@@ -61,6 +62,16 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
   // Add state for caption editor
   const [showCaptionEditor, setShowCaptionEditor] = useState(false)
   const [captionEditorValue, setCaptionEditorValue] = useState('')
+  const [captionEditInstruction, setCaptionEditInstruction] = useState('')
+  const [isApplyingInstruction, setIsApplyingInstruction] = useState(false)
+  const [dateFilterState, setDateFilterState] = useState({
+    messageId: null,
+    date: '',
+    status: 'all',
+    posts: [],
+    loading: false,
+    error: ''
+  })
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" })
@@ -357,6 +368,156 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
       }
     }
   }, [isCallActive, callStatus])
+
+  const resetCaptionEditorState = () => {
+    setShowCaptionEditor(false)
+    setEditingPostId(null)
+    setEditingTask(null)
+    setEditingPostData(null)
+    setCaptionEditorValue('')
+    setCaptionEditInstruction('')
+    setIsApplyingInstruction(false)
+  }
+
+  const getEditingPostImageUrl = () => {
+    if (!editingPostData) return ''
+    if (editingPostData.primary_image_url) return editingPostData.primary_image_url
+    if (editingPostData.media_url) return editingPostData.media_url
+    if (editingPostData.images && editingPostData.images.length > 0) return editingPostData.images[0]
+    if (editingPostData.image_url) return editingPostData.image_url
+    return ''
+  }
+
+  const openImageEditorForPost = (post) => {
+    if (!post?.id) return
+    setEditingPostId(post.id)
+    setEditingTask('image')
+    setEditingPostData(post)
+    setShowImageEditor(true)
+  }
+
+  const handleImageEditorClose = () => {
+    setShowImageEditor(false)
+    setEditingPostId(null)
+    setEditingTask(null)
+    setEditingPostData(null)
+  }
+
+  const handleImageSaved = (imageUrl) => {
+    showSuccess('Image updated successfully!')
+    handleImageEditorClose()
+  }
+
+  const handleViewContent = (post) => {
+    setSelectedPost(post)
+    setShowPostModal(true)
+  }
+
+  const applyCaptionInstruction = async () => {
+    if (!captionEditInstruction.trim()) {
+      showError('Please describe what you want Leo to change before applying the prompt.')
+      return
+    }
+
+    setIsApplyingInstruction(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) {
+        throw new Error('Authentication required to apply the prompt.')
+      }
+
+      const response = await fetch(`${API_BASE_URL}/content/ai/edit-content`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          content: captionEditorValue,
+          instruction: captionEditInstruction
+        })
+      })
+
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(errorText || 'Failed to apply the prompt.')
+      }
+
+      const data = await response.json()
+      if (data?.edited_content) {
+        setCaptionEditorValue(data.edited_content)
+        showSuccess('Caption updated using your prompt.')
+      } else {
+        showError('AI edit returned no updated content.')
+      }
+    } catch (error) {
+      showError('Error applying prompt: ' + (error?.message || 'Unknown error'))
+    } finally {
+      setIsApplyingInstruction(false)
+    }
+  }
+
+  const fetchPostsByDateFilter = useCallback(async ({ messageId, date, platform, status }) => {
+    if (!date) {
+      setDateFilterState(prev => prev.messageId === messageId ? { ...prev, date: '', posts: [], loading: false, error: '' } : prev)
+      return
+    }
+
+    setDateFilterState({
+      messageId,
+      date,
+      status,
+      posts: [],
+      loading: true,
+      error: ''
+    })
+
+    try {
+      const statusParam = status && status !== 'all' ? status : null
+      const response = await contentAPI.getContentByDate(date, platform, statusParam)
+
+      setDateFilterState(prev => {
+        if (prev.messageId !== messageId) return prev
+        return {
+          ...prev,
+          posts: response?.data || [],
+          loading: false,
+          error: response?.error || ''
+        }
+      })
+    } catch (error) {
+      setDateFilterState(prev => {
+        if (prev.messageId !== messageId) return prev
+        return {
+          ...prev,
+          posts: [],
+          loading: false,
+          error: error.message || 'Failed to load posts for this date.'
+        }
+      })
+    }
+  }, [])
+
+  const handleDateChange = (message, newDate, platform) => {
+    if (!newDate) {
+      setDateFilterState(prev => prev.messageId === message.id ? { ...prev, date: '', posts: [], error: '', loading: false, status: 'all' } : prev)
+      return
+    }
+    const payloadStatus = message.available_posts?.[0]?.status || message.content_data?.status || dateFilterState.status || 'all'
+    fetchPostsByDateFilter({ messageId: message.id, date: newDate, status: payloadStatus, platform })
+  }
+
+  const clearDateFilter = () => {
+    setDateFilterState({
+      messageId: null,
+      date: '',
+      status: 'all',
+      posts: [],
+      loading: false,
+      error: ''
+    })
+  }
 
   // Cache key for localStorage
   const getCacheKey = () => {
@@ -2179,105 +2340,6 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                       </div>
                     )}
                     
-                    {/* Unified Post Cards Display - Show last 4 posts in elegant card grid */}
-                    {(() => {
-                      // Collect all posts from available_posts or content_data
-                      let postsToDisplay = []
-                      
-                      // Priority 1: Use available_posts if available (multiple posts)
-                      if (message.available_posts && Array.isArray(message.available_posts) && message.available_posts.length > 0) {
-                        postsToDisplay = message.available_posts.slice(-4) // Get last 4 posts
-                      } 
-                      // Priority 2: Use content_data if it has post_id (single post)
-                      else if (message.content_data && message.content_data.post_id) {
-                        postsToDisplay = [{
-                          id: message.content_data.post_id,
-                          title: message.content_data.title,
-                          content: message.content_data.content,
-                          images: message.content_data.images || [],
-                          platform: message.content_data.platform,
-                          hashtags: message.content_data.hashtags || [],
-                          status: message.content_data.status
-                        }]
-                      }
-                      
-                      // Show cards if we have posts (show even if options exist - buttons only in modal)
-                      if (postsToDisplay.length > 0) {
-                        return (
-                          <div className="mt-3 mb-4">
-                            <div className="grid grid-cols-2 gap-3">
-                              {postsToDisplay.map((post, index) => (
-                                <div
-                                  key={post.id || index}
-                                  onClick={(e) => {
-                                    e.preventDefault()
-                                    e.stopPropagation()
-                                    setSelectedPost(post)
-                                    setShowPostModal(true)
-                                  }}
-                                  className="bg-white border border-gray-200 rounded-lg shadow-sm cursor-pointer hover:border-purple-400 hover:shadow-md transition-all overflow-hidden group"
-                                >
-                                  {/* Post Image */}
-                                  <div className="relative w-full aspect-square bg-gray-100">
-                                    {post.images && Array.isArray(post.images) && post.images.length > 0 ? (
-                                      <img
-                                        src={post.images[0]}
-                                        alt={post.title || 'Post'}
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                                        onError={(e) => {
-                                          e.target.style.display = 'none'
-                                        }}
-                                      />
-                                    ) : (
-                                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-purple-100 to-pink-100">
-                                        <Image className="w-8 h-8 text-gray-400" />
-                                      </div>
-                                    )}
-                                    {/* Platform Badge */}
-                                    {post.platform && (
-                                      <div className="absolute top-2 right-2 px-2 py-1 bg-black/60 backdrop-blur-sm rounded-full">
-                                        <span className="text-white text-xs font-medium capitalize">
-                                          {post.platform}
-                                        </span>
-                                      </div>
-                                    )}
-                                  </div>
-                                  
-                                  {/* Post Content */}
-                                  <div className="p-3">
-                                    {post.title && (
-                                      <h4 className="font-semibold text-sm text-gray-900 truncate mb-1">
-                                        {post.title}
-                                      </h4>
-                                    )}
-                                    {post.content && (
-                                      <p className="text-xs text-gray-600 line-clamp-2 mb-2">
-                                        {post.content}
-                                      </p>
-                                    )}
-                                    {post.hashtags && Array.isArray(post.hashtags) && post.hashtags.length > 0 && (
-                                      <div className="flex flex-wrap gap-1">
-                                        {post.hashtags.slice(0, 2).map((tag, tagIdx) => (
-                                          <span key={tagIdx} className="text-xs text-purple-600">
-                                            #{tag.replace('#', '')}
-                                          </span>
-                                        ))}
-                                        {post.hashtags.length > 2 && (
-                                          <span className="text-xs text-gray-400">+{post.hashtags.length - 2}</span>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                            <p className="text-xs text-gray-500 mt-2 text-center">Click on any post to view details and edit</p>
-                          </div>
-                        )
-                      }
-                      return null
-                    })()}
-                    
                     {/* Options buttons - Hide image/caption options (they're in the modal now) */}
                     {message.options && Array.isArray(message.options) && message.options.length > 0 && (() => {
                       // Filter out 'image' and 'caption' options - they're handled in the modal
@@ -2344,6 +2406,183 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                         </div>
                       )
                     })()}
+                    
+                    {/* Date Filter Panel (shown whenever posts are available for the message) */}
+                    {(() => {
+                      const baseHasPostData = (message.available_posts && message.available_posts.length > 0) || (message.content_data && message.content_data.post_id)
+                      const isFilteringCurrentMessage = dateFilterState.messageId === message.id
+                      const platformForFilter = (message.available_posts && message.available_posts[0]?.platform) || message.content_data?.platform
+                      const showDatePanel = baseHasPostData || isFilteringCurrentMessage
+
+                      if (!showDatePanel) return null
+
+                      return (
+                        <div className="mt-3 mb-4 bg-white border border-gray-200 rounded-2xl px-4 py-3 shadow-sm space-y-3">
+                          <div className="flex flex-wrap gap-4 items-end">
+                            <div className="flex flex-col">
+                              <label className="text-xs font-medium text-gray-500 mb-1">Select a date</label>
+                              <input
+                                type="date"
+                                value={isFilteringCurrentMessage ? dateFilterState.date : ''}
+                                onChange={(e) => handleDateChange(message, e.target.value, platformForFilter)}
+                                className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:border-purple-500 focus:ring-2 focus:ring-purple-50"
+                              />
+                            </div>
+                            {isFilteringCurrentMessage && dateFilterState.date && (
+                              <button
+                                type="button"
+                                onClick={clearDateFilter}
+                                className="text-purple-600 text-xs font-semibold hover:underline"
+                              >
+                                Clear filter
+                              </button>
+                            )}
+                          </div>
+
+                          {isFilteringCurrentMessage && (
+                            <div className="space-y-2 text-sm text-gray-600">
+                              {dateFilterState.loading && (
+                                <p>Loading posts for {dateFilterState.date}...</p>
+                              )}
+                              {dateFilterState.error && (
+                                <p className="text-xs text-red-500">{dateFilterState.error}</p>
+                              )}
+                              {!dateFilterState.loading && !dateFilterState.error && dateFilterState.posts.length === 0 && dateFilterState.date && (
+                                <p>No posts were found for {formatDate(dateFilterState.date)}.</p>
+                              )}
+                              {dateFilterState.posts.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  {dateFilterState.posts.slice(0, 4).map((post) => (
+                                    <div key={post.id} className="border border-gray-200 rounded-lg p-3 bg-white shadow-sm flex flex-col gap-1">
+                                      <div className="text-xs text-gray-500 uppercase font-semibold flex items-center justify-between">
+                                        <span>{post.platform || 'Platform'}</span>
+                                        <span className="capitalize">{post.status || 'Status'}</span>
+                                      </div>
+                                      <p className="text-sm font-semibold text-gray-900 line-clamp-2">
+                                        {post.title || post.content || 'Untitled post'}
+                                      </p>
+                                      <button
+                                        onClick={() => handleViewContent(post)}
+                                        className="text-purple-600 text-xs font-semibold hover:underline text-left"
+                                      >
+                                        View & edit
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
+                    
+                    {/* Unified Post Cards Display - Show last 4 posts in elegant card grid */}
+                    <>
+                      {(() => {
+                        // Collect all posts from available_posts or content_data
+                        let basePosts = []
+                        
+                        // Priority 1: Use available_posts if available (multiple posts)
+                        if (message.available_posts && Array.isArray(message.available_posts) && message.available_posts.length > 0) {
+                          basePosts = message.available_posts.slice(-4)
+                        } 
+                        // Priority 2: Use content_data if it has post_id (single post)
+                        else if (message.content_data && message.content_data.post_id) {
+                          basePosts = [{
+                            id: message.content_data.post_id,
+                            title: message.content_data.title,
+                            content: message.content_data.content,
+                            images: message.content_data.images || [],
+                            platform: message.content_data.platform,
+                            hashtags: message.content_data.hashtags || [],
+                            status: message.content_data.status
+                          }]
+                        }
+
+                        const isFilteringCurrentMessage = dateFilterState.messageId === message.id && dateFilterState.posts.length > 0
+                        const postsToDisplay = isFilteringCurrentMessage ? dateFilterState.posts : basePosts
+                        const getPostImageUrl = (post) => post.images?.[0] || post.media_url || post.primary_image_url || post.image_url || ''
+                        
+                        // Show cards if we have posts
+                        if (postsToDisplay.length > 0) {
+                          return (
+                            <div className="mt-3 mb-4">
+                              <div className="grid grid-cols-2 gap-3">
+                                {postsToDisplay.map((post, index) => {
+                                  const imageUrl = getPostImageUrl(post)
+                                  return (
+                                    <div
+                                      key={post.id || index}
+                                      onClick={(e) => {
+                                        e.preventDefault()
+                                        e.stopPropagation()
+                                        setSelectedPost(post)
+                                        setShowPostModal(true)
+                                      }}
+                                      className="bg-white border border-gray-200 rounded-lg shadow-sm cursor-pointer hover:border-purple-400 hover:shadow-md transition-all overflow-hidden group"
+                                    >
+                                      {/* Post Image */}
+                                      <div className="relative w-full aspect-square bg-gray-100">
+                                        {imageUrl ? (
+                                          <img
+                                            src={imageUrl}
+                                            alt={post.title || 'Post'}
+                                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                                            onError={(e) => {
+                                              e.target.style.display = 'none'
+                                            }}
+                                          />
+                                        ) : (
+                                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-purple-100 to-pink-100">
+                                            <Image className="w-8 h-8 text-gray-400" />
+                                          </div>
+                                        )}
+                                        {/* Platform Badge */}
+                                        {post.platform && (
+                                          <div className="absolute top-2 right-2 px-2 py-1 bg-black/60 backdrop-blur-sm rounded-full">
+                                            <span className="text-white text-xs font-medium capitalize">
+                                              {post.platform}
+                                            </span>
+                                          </div>
+                                        )}
+                                      </div>
+                                      
+                                      {/* Post Content */}
+                                      <div className="p-3">
+                                        {post.title && (
+                                          <h4 className="font-semibold text-sm text-gray-900 truncate mb-1">
+                                            {post.title}
+                                          </h4>
+                                        )}
+                                        {post.content && (
+                                          <p className="text-xs text-gray-600 line-clamp-2 mb-2">
+                                            {post.content}
+                                          </p>
+                                        )}
+                                        {post.hashtags && Array.isArray(post.hashtags) && post.hashtags.length > 0 && (
+                                          <div className="flex flex-wrap gap-1">
+                                            {post.hashtags.slice(0, 2).map((tag, tagIdx) => (
+                                              <span key={tagIdx} className="text-xs text-purple-600">
+                                                #{tag.replace('#', '')}
+                                              </span>
+                                            ))}
+                                            {post.hashtags.length > 2 && (
+                                              <span className="text-xs text-gray-400">+{post.hashtags.length - 2}</span>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          )
+                        }
+                        return null
+                      })()}
+                    </>
                   </div>
                 ) : message.isStreaming ? (
                   <div className={`thinking-shimmer ${message.type === 'user' ? 'text-white' : 'text-gray-600'}`}>

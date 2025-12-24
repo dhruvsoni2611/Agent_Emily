@@ -210,6 +210,17 @@ class PostingManagerPayload(BaseModel):
     post_id: Optional[str] = None
 
 # =============================================================================
+# EDITING MANAGER
+# =============================================================================
+
+class EditingManagerPayload(BaseModel):
+    source: Optional[Literal["social_media", "blog"]] = None
+    platform: Optional[str] = None
+    status: Optional[Literal["draft", "scheduled"]] = None
+    edit_task: Optional[Literal["image", "caption", "blog"]] = None
+    post_id: Optional[str] = None
+
+# =============================================================================
 # GENERAL TALK
 # =============================================================================
 
@@ -1063,6 +1074,19 @@ EDITING MANAGER ADDITIONAL NOTES:
 - All editing fields can be null initially - the handler will ask for missing information in priority order
 - When merging with existing partial payload, preserve all non-null editing fields and only update with new information
 
+CRITICAL: DISTINGUISHING EDITING EXISTING POSTS VS CREATING NEW CONTENT
+- If user says "edit [platform] post", "edit my [platform] post", "modify [platform] post", "change [platform] post", "update [platform] post" → This means editing an EXISTING post
+  → Classify as "posting_manager" intent with action: "update_post" and platform extracted
+  → DO NOT classify as "content_generation" with task: "edit"
+- If user says "create [platform] post and edit it", "make a post and then edit" → This means create new content with task: "edit"
+  → Classify as "content_generation" with task: "edit"
+- Key distinction: "edit [platform] post" = editing existing → posting_manager
+- Key distinction: "create/edit" or "make/edit" = create new with edit task → content_generation
+- Examples:
+  - User: "edit instagram post" → {{"intent": "posting_manager", "posting": {{"action": "update_post", "platform": "instagram"}}}}
+  - User: "edit my facebook post" → {{"intent": "posting_manager", "posting": {{"action": "update_post", "platform": "facebook"}}}}
+  - User: "create instagram post and edit it" → {{"intent": "content_generation", "content": {{"type": "social_media", "social_media": {{"platform": ["instagram"], "content_type": "post", "task": "edit"}}}}}}
+
 FAQ INTENT DETECTION:
 - Classify as "faq" when the user asks informational questions about:
   • Pricing, plans, costs, subscriptions
@@ -1206,13 +1230,9 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                         "analytics": None,
                         "leads": None,
                         "posting": None,
-<<<<<<< HEAD
+                        "editing": None,  # Always None - we'll validate later
                         "general": None,
                         "faq": None
-=======
-                        "editing": None,  # Always None - we'll validate later
-                        "general": None
->>>>>>> 6d01447 (Update blog image metadata handling)
                     }
                     intent_payload = IntentPayload(**minimal_payload)
                     state["intent_payload"] = intent_payload
@@ -1352,6 +1372,45 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
             # Handle social_media type
             if content_type == "social_media":
                 social_media_dict = content_dict.get("social_media", {})
+                
+                # Check if task is "edit" - if so, route to editing manager instead
+                if social_media_dict.get("task") == "edit":
+                    # This should have been classified as posting_manager, but handle it here as fallback
+                    from agents.tools.Emily_editing_manager import execute_editing_operation
+                    
+                    # Extract platform
+                    platform_list = social_media_dict.get("platform", [])
+                    platform = platform_list[0] if isinstance(platform_list, list) and len(platform_list) > 0 else (platform_list if isinstance(platform_list, str) else None)
+                    
+                    if not platform:
+                        state["response"] = "Which platform's post would you like to edit? (e.g., Instagram, Facebook)"
+                        state["needs_clarification"] = True
+                        state["options"] = ["instagram", "facebook", "youtube", "linkedin", "twitter", "pinterest"]
+                        return state
+                    
+                    # Create EditingManagerPayload
+                    editing_payload = EditingManagerPayload(
+                        source="social_media",
+                        platform=platform,
+                        status=None,  # Will be asked if needed
+                        edit_task=None,  # Will be asked if needed
+                        post_id=social_media_dict.get("content")  # Content ID if provided
+                    )
+                    
+                    result = execute_editing_operation(editing_payload, state["user_id"])
+                    
+                    if result.get("clarifying_question"):
+                        state["response"] = result["clarifying_question"]
+                        state["needs_clarification"] = True
+                    elif result.get("success") and result.get("data"):
+                        state["content_data"] = result["data"]
+                        state["response"] = result["data"].get("message", "I'll help you edit this post.")
+                    elif result.get("error"):
+                        state["response"] = f"I encountered an error: {result['error']}"
+                    else:
+                        state["response"] = "I'll help you edit your post."
+                    
+                    return state
                 
                 # Check for missing fields using dictionary
                 missing_fields = []
@@ -1680,10 +1739,45 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
         """Handle posting manager intent"""
         try:
             from agents.tools.Emily_post_manager import execute_posting_operation
+            from agents.tools.Emily_editing_manager import execute_editing_operation
             
             payload = state["intent_payload"].posting
             if not payload:
                 state["response"] = "I need more information about what you'd like to do with your posts. Please specify the action."
+                return state
+            
+            # If action is "update_post", route to editing manager instead
+            if payload.action == "update_post":
+                # Get platform from payload
+                platform = payload.platform
+                if not platform:
+                    state["response"] = "Which platform's post would you like to edit? (e.g., Instagram, Facebook)"
+                    state["needs_clarification"] = True
+                    state["options"] = ["instagram", "facebook", "youtube", "linkedin", "twitter", "pinterest"]
+                    return state
+                
+                # Create EditingManagerPayload
+                editing_payload = EditingManagerPayload(
+                    source="social_media",
+                    platform=platform,
+                    status=None,  # Will be asked if needed
+                    edit_task=None,  # Will be asked if needed
+                    post_id=payload.post_id  # Post ID if provided
+                )
+                
+                result = execute_editing_operation(editing_payload, state["user_id"])
+                
+                if result.get("clarifying_question"):
+                    state["response"] = result["clarifying_question"]
+                    state["needs_clarification"] = True
+                elif result.get("success") and result.get("data"):
+                    state["content_data"] = result["data"]
+                    state["response"] = result["data"].get("message", "I'll help you edit this post.")
+                elif result.get("error"):
+                    state["response"] = f"I encountered an error: {result['error']}"
+                else:
+                    state["response"] = "I'll help you edit your post."
+                
                 return state
             
             result = execute_posting_operation(payload, state["user_id"])
@@ -1830,7 +1924,6 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                 pass
             
             # Priority 4: edit_task
-<<<<<<< HEAD
             # NOTE: edit_task is NOT asked here - it's determined when user clicks "Edit Image" or "Edit Caption" in the modal
             # We fetch and display posts first, then user selects what to edit by clicking buttons in the modal
             # edit_task will be set when user clicks a post and selects an edit option
@@ -1839,38 +1932,6 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                 # Don't ask for edit_task here - let user click post first and select edit option in modal
                 logger.info(f"ℹ️ edit_task not set yet - will be determined when user clicks edit button in modal")
                 # Don't add to missing_fields - we'll fetch posts first and let user select edit option in modal
-=======
-            # Refresh editing_dict from partial_payload to ensure we have the latest values
-            editing_dict = partial_payload.get("editing", {})
-            if not editing_dict.get("edit_task"):
-                # Get the source to determine which edit_task options to show
-                source = editing_dict.get("source")
-                logger.info(f"🔍 Checking edit_task options - source value: '{source}', type: {type(source)}")
-                logger.info(f"📝 Full editing_dict: {json.dumps(editing_dict, indent=2, default=str)}")
-                
-                # Use explicit string comparison to ensure we match correctly
-                if source and str(source).strip() == "social_media":
-                    # For social media: exclude "blog" option
-                    edit_task_options = ["image", "caption"]
-                    edit_task_question = "What would you like to edit? Are you looking to change the image or caption?"
-                    logger.info(f"✅ Source is social_media - showing options: {edit_task_options}")
-                elif source and str(source).strip() == "blog":
-                    # For blog: exclude "caption" option
-                    edit_task_options = ["image", "blog"]
-                    edit_task_question = "What would you like to edit? Are you looking to change the image or blog content?"
-                    logger.info(f"✅ Source is blog - showing options: {edit_task_options}")
-                else:
-                    # If source not set yet, show all options (will be filtered once source is determined)
-                    edit_task_options = ["image", "caption", "blog"]
-                    edit_task_question = "What would you like to edit? Are you looking to change the image, caption, or blog content?"
-                    logger.info(f"⚠️ Source not set or invalid (value: '{source}') - showing all options: {edit_task_options}")
-                
-                missing_fields.append({
-                    "field": "edit_task",
-                    "question": edit_task_question,
-                    "options": edit_task_options,
-                    "priority": 4
-                })
             
             # Priority 5: post_id
             # Check if user message contains post_id (from clicked post)
@@ -1973,13 +2034,9 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                     logger.info(f"🔍 Fetching posts for display - source: {source}, platform: {platform_value}, status: {status}")
                     
                     # Fetch multiple posts (up to 4) for selection
-<<<<<<< HEAD
                     # IMPORTANT: Only pass date if user explicitly selected it - do NOT include date in query otherwise
                     date_value = editing_dict.get("date")  # Will be None if not provided
                     available_posts = _fetch_posts_for_editing(state["user_id"], source, platform_value, status, date=date_value)
-=======
-                    available_posts = _fetch_posts_for_editing(state["user_id"], source, platform_value, status)
->>>>>>> 6d01447 (Update blog image metadata handling)
                     
                     if available_posts and len(available_posts) > 0:
                         # Store posts in available_posts for frontend to display
@@ -2092,6 +2149,15 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
             elif result.get("success") and result.get("data"):
                 # Store the structured content data in state for frontend (similar to content generation)
                 data = result["data"]
+                
+                # Check if this is a response with available_posts (posts fetched for display)
+                if "available_posts" in data and data.get("available_posts"):
+                    logger.info(f"📥 Received available_posts for display: {len(data.get('available_posts', []))} posts")
+                    state["available_posts"] = data["available_posts"]
+                    state["response"] = data.get("message", "I found some posts for you to edit. Click on any post to select what you'd like to edit.")
+                    state["needs_clarification"] = False
+                    logger.info(f"✅ Set available_posts in state: {len(data['available_posts'])} items")
+                    return state
                 
                 # Ensure images is always a list
                 if "images" in data:

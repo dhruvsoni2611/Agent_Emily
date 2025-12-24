@@ -74,11 +74,120 @@ class ImageEditorService:
             
         except Exception as e:
             logger.error(f"Error adding logo: {e}")
+            # Provide more specific error messages
+            error_message = str(e)
+            if "logo" in error_message.lower():
+                error_message = "Logo not found. Please upload a logo in your profile settings."
+            elif "download" in error_message.lower():
+                error_message = "Failed to download images. Please check your internet connection."
+            elif "gemini" in error_message.lower():
+                error_message = "AI image processing temporarily unavailable. Please try again later."
+
             return {
                 "success": False,
-                "error": str(e)
+                "error": error_message,
+                "error_type": type(e).__name__
             }
-    
+
+    async def add_logo_with_manual_position(self, user_id: str, input_image_url: str, content: str, position_instruction: str) -> Dict[str, Any]:
+        """Add logo to image using manual position instructions via Gemini AI"""
+        try:
+            # Validate inputs
+            if not user_id:
+                raise Exception("User ID is required")
+            if not input_image_url:
+                raise Exception("Input image URL is required")
+            if not position_instruction:
+                raise Exception("Position instruction is required")
+
+            # Get user profile and logo
+            user_profile = self._get_user_profile(user_id)
+            logo_url = user_profile.get("logo_url")
+
+            if not logo_url:
+                raise Exception("No logo found in user profile. Please upload a logo in your profile settings.")
+
+            # Download both images with timeout
+            try:
+                input_image_data = await self._download_image(input_image_url)
+                logo_data = await self._download_image(logo_url)
+            except Exception as e:
+                logger.error(f"Failed to download images: {e}")
+                raise Exception("Failed to download images. Please check your internet connection and try again.")
+
+            # Create prompt for manual logo placement
+            prompt = self._create_manual_logo_placement_prompt(content, position_instruction)
+
+            # Generate edited image with Gemini
+            try:
+                edited_image_data = await self._generate_edited_image(
+                    input_image_data,
+                    prompt,
+                    logo_data,
+                    user_id=user_id
+                )
+            except Exception as e:
+                logger.error(f"Gemini API failed: {e}")
+                raise Exception("AI image processing temporarily unavailable. Please try again in a moment.")
+
+            # Upload edited image to Supabase
+            try:
+                edited_image_url = await self._upload_image_to_storage(
+                    edited_image_data,
+                    f"manual_logo_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
+                )
+            except Exception as e:
+                logger.error(f"Upload failed: {e}")
+                raise Exception("Failed to save the edited image. Please try again.")
+
+            return {
+                "success": True,
+                "edited_image_url": edited_image_url,
+                "message": f"Logo added successfully based on your instruction: '{position_instruction}'"
+            }
+
+        except Exception as e:
+            logger.error(f"Error adding logo with manual position: {e}")
+            # Return structured error instead of raising exception
+            return {
+                "success": False,
+                "error": str(e),
+                "error_type": type(e).__name__
+            }
+
+    def _create_manual_logo_placement_prompt(self, content: str, position_instruction: str) -> str:
+        """Create AI prompt for manual logo placement based on user's natural language instruction"""
+        return f"""Add the logo from the second image to the first image following the user's specific instruction: "{position_instruction}"
+
+CRITICAL BACKGROUND REMOVAL INSTRUCTIONS:
+- Extract ONLY the logo elements from the second image
+- REMOVE ALL WHITE BACKGROUNDS from the logo
+- REMOVE ALL COLORED BACKGROUNDS from the logo
+- REMOVE ALL SOLID BACKGROUNDS from the logo
+- The logo must be COMPLETELY TRANSPARENT except for the actual logo elements
+- NO white rectangles, circles, or shapes should be visible
+- NO background colors should remain
+- The logo should have ZERO background
+
+STRICT POSITION INTERPRETATION:
+- The user said: "{position_instruction}"
+- Interpret this instruction literally and precisely
+- Place the logo exactly where the instruction specifies
+- If they say "top left corner", place it in the top left corner
+- If they say "center", place it in the center
+- If they say "bottom right", place it in the bottom right
+- Follow the exact positioning instruction provided
+
+MANDATORY PLACEMENT RULES:
+- Place the logo according to the user's instruction: "{position_instruction}"
+- Do NOT add any text, effects, or creative elements
+- Do NOT modify the original image content
+- Do NOT add shadows, borders, or styling
+- Do NOT add any background to the logo
+- Just add the transparent logo at the specified position, nothing else
+
+CRITICAL: Interpret "{position_instruction}" as the exact placement instruction and follow it precisely."""
+
     async def apply_template(self, user_id: str, input_image_url: str, content: str, template_name: str) -> Dict[str, Any]:
         """Apply template to image"""
         try:
@@ -100,32 +209,64 @@ class ImageEditorService:
     async def apply_manual_instructions(self, user_id: str, input_image_url: str, content: str, instructions: str) -> Dict[str, Any]:
         """Apply manual instructions to image"""
         try:
-            
-            # Download input image
-            input_image_data = await self._download_image(input_image_url)
-            
+            # Validate inputs
+            if not user_id:
+                raise Exception("User ID is required")
+            if not input_image_url:
+                raise Exception("Input image URL is required")
+            if not instructions or instructions.strip() == "":
+                raise Exception("Instructions are required")
+
+            # Download input image with error handling
+            try:
+                input_image_data = await self._download_image(input_image_url)
+            except Exception as e:
+                logger.error(f"Failed to download input image: {e}")
+                raise Exception("Failed to download the image. Please check your internet connection and try again.")
+
             # Generate edited image with Gemini
-            edited_image_data = await self._generate_manual_edit(
-                input_image_data,
-                content,
-                instructions,
-                user_id=user_id
-            )
-            
+            try:
+                edited_image_data = await self._generate_manual_edit(
+                    input_image_data,
+                    content,
+                    instructions,
+                    user_id=user_id
+                )
+            except Exception as e:
+                logger.error(f"Gemini API failed for manual instructions: {e}")
+                raise Exception("AI image processing temporarily unavailable. Please try again in a moment.")
+
             # Upload edited image to Supabase
-            edited_image_url = await self._upload_image_to_storage(edited_image_data, f"manual_edit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg")
-            
+            try:
+                edited_image_url = await self._upload_image_to_storage(
+                    edited_image_data,
+                    f"manual_edit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
+                )
+            except Exception as e:
+                logger.error(f"Upload failed for manual edit: {e}")
+                raise Exception("Failed to save the edited image. Please try again.")
+
             return {
                 "success": True,
                 "edited_image_url": edited_image_url,
-                "message": "Manual instructions applied successfully!"
+                "message": f"Manual instructions applied successfully: '{instructions}'"
             }
-            
+
         except Exception as e:
             logger.error(f"Error applying manual instructions: {e}")
+            # Provide more specific error messages
+            error_message = str(e)
+            if "download" in error_message.lower():
+                error_message = "Failed to download the image. Please check your internet connection."
+            elif "gemini" in error_message.lower() or "ai" in error_message.lower():
+                error_message = "AI image processing temporarily unavailable. Please try again later."
+            elif "upload" in error_message.lower():
+                error_message = "Failed to save the edited image. Please try again."
+
             return {
                 "success": False,
-                "error": str(e)
+                "error": error_message,
+                "error_type": type(e).__name__
             }
     
     async def save_edited_image(self, user_id: str, original_image_url: str, edited_image_url: str) -> Dict[str, Any]:

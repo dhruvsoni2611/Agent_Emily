@@ -42,6 +42,13 @@ class ManualEditRequest(BaseModel):
     content: str
     instructions: str
 
+class ManualLogoPlacementRequest(BaseModel):
+    user_id: str
+    input_image_url: str
+    content: str
+    position_instruction: str
+    post_id: Optional[str] = None
+
 class SaveImageRequest(BaseModel):
     user_id: str
     original_image_url: str
@@ -110,6 +117,53 @@ async def add_logo(
             
     except Exception as e:
         logger.error(f"Error in add_logo endpoint: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+
+@router.post("/add-logo-manual")
+async def add_logo_manual_placement(
+    request: ManualLogoPlacementRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """Add logo to image using manual position instructions"""
+    try:
+        logger.info(f"Manual logo placement request for user {request.user_id}")
+        result = await image_editor_service.add_logo_with_manual_position(
+            user_id=request.user_id,
+            input_image_url=request.input_image_url,
+            content=request.content,
+            position_instruction=request.position_instruction
+        )
+
+        if result["success"]:
+            if request.post_id:
+                try:
+                    supabase.table('content_posts').update({
+                        'primary_image_url': result['edited_image_url'],
+                        'updated_at': datetime.utcnow().isoformat()
+                    }).eq('id', request.post_id).execute()
+                except Exception as e:
+                    logger.warning(f"Failed to update content_posts for manual logo: {e}")
+                try:
+                    supabase.table('content_images').upsert({
+                        'post_id': request.post_id,
+                        'image_url': result['edited_image_url'],
+                        'image_prompt': f'Manual logo placement: {request.position_instruction}',
+                        'is_approved': True,
+                        'created_at': datetime.utcnow().isoformat()
+                    }, {
+                        'onConflict': 'post_id'
+                    }).execute()
+                except Exception as e:
+                    logger.warning(f"Failed to update content_images for manual logo: {e}")
+            return result
+        else:
+            logger.error(f"Manual logo placement failed: {result['error']}")
+            raise HTTPException(status_code=400, detail=result["error"])
+
+    except Exception as e:
+        logger.error(f"Error in add_logo_manual_placement endpoint: {e}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")

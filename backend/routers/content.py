@@ -206,17 +206,18 @@ async def get_all_content(
     """Get all content for the user"""
     try:
         user_id = current_user.id
-        print(f"🔍 Fetching created content for user_id: {user_id}")
+        print(f"🔍 Fetching content_posts for user_id: {user_id}")
 
-        response = supabase_admin.table("created_content") \
-            .select("*") \
-            .eq("user_id", user_id) \
+        # Query content_posts table with join to content_campaigns to filter by user_id
+        response = supabase_admin.table("content_posts") \
+            .select("*, content_campaigns!inner(*)") \
+            .eq("content_campaigns.user_id", user_id) \
             .order("created_at", desc=True) \
             .range(offset, offset + limit - 1) \
             .execute()
 
         content_items = response.data if response.data else []
-        print(f"🔍 Found {len(content_items)} created content items")
+        print(f"🔍 Found {len(content_items)} content_posts items")
 
         formatted_content = []
         for item in content_items:
@@ -225,19 +226,43 @@ async def get_all_content(
             if isinstance(platform, str):
                 platform = platform.lower().strip()
             
+            # Get images from carousel_images in metadata or primary_image_url
+            metadata = item.get("metadata", {})
+            carousel_images = metadata.get("carousel_images", []) if isinstance(metadata, dict) else []
+            primary_image_url = item.get("primary_image_url")
+            
+            # Build images array: prefer carousel_images, fallback to primary_image_url
+            images = []
+            if carousel_images and isinstance(carousel_images, list) and len(carousel_images) > 0:
+                images = carousel_images
+            elif primary_image_url:
+                images = [primary_image_url]
+            
+            # Build scheduled_at from scheduled_date and scheduled_time
+            scheduled_at = None
+            if item.get("scheduled_date"):
+                scheduled_time = item.get("scheduled_time", "12:00:00")
+                scheduled_at = f"{item.get('scheduled_date')}T{scheduled_time}"
+            else:
+                # Fallback to created_at if no scheduled_date
+                scheduled_at = item.get("created_at")
+            
             formatted_item = {
                 "id": item["id"],
                 "title": item.get("title", "Untitled"),
                 "content": item.get("content", ""),
                 "platform": platform,
-                "scheduled_at": item.get("created_at"),
+                "scheduled_at": scheduled_at,
                 "status": item.get("status", "generated"),
                 "created_at": item.get("created_at"),
-                "media_url": item.get("images")[0] if isinstance(item.get("images"), list) and item.get("images") else None,
+                "media_url": primary_image_url,  # Use primary_image_url from content_posts
                 "hashtags": item.get("hashtags", []),
-                "content_type": item.get("content_type"),
-                "metadata": item.get("metadata", {}),
-                "images": item.get("images", [])
+                "content_type": item.get("post_type", "text"),  # Map post_type to content_type for frontend compatibility
+                "metadata": metadata,
+                "images": images,
+                "post_type": item.get("post_type", "text"),
+                "campaign_id": item.get("campaign_id"),
+                "video_scripting": item.get("video_scripting")  # Include video_scripting for video script display
             }
             formatted_content.append(formatted_item)
 
@@ -257,7 +282,7 @@ async def get_all_content(
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch created content: {str(e)}"
+            detail=f"Failed to fetch content_posts: {str(e)}"
         )
 
 @router.get("/by-date")
@@ -267,7 +292,7 @@ async def get_content_by_date(
     status: Optional[str] = None,
     current_user: User = Depends(get_current_user)
 ):
-    """Get content for a specific date"""
+    """Get content for a specific date from created_content table"""
     try:
         # Parse the date
         try:
@@ -277,19 +302,27 @@ async def get_content_by_date(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid date format. Use YYYY-MM-DD format."
             )
-        
-        # Query Supabase for content on the specific date
-        query = supabase_admin.table("content_posts").select("*, content_campaigns!inner(*)").eq("content_campaigns.user_id", current_user.id).eq("scheduled_date", target_date.isoformat())
-        
+
+        # Query created_content table (simpler - direct user_id filter)
+        query = supabase_admin.table("created_content").select("*").eq("user_id", current_user.id)
+
+        # Filter by platform if provided
         platform_filters = None
         if platform and platform.lower().strip() != 'all':
             platform_filters = _resolve_platform_filter(platform)
         if platform_filters:
             query = query.in_("platform", platform_filters)
 
+        # Map status: frontend uses "draft" but created_content uses "generated"
+        created_content_status = None
         if status and status.lower().strip() != 'all':
-            query = query.eq("status", status)
+            if status.lower() == 'draft':
+                created_content_status = 'generated'
+            else:
+                created_content_status = status
+            query = query.eq("status", created_content_status)
 
+        # Filter by created date (not scheduled_date since created_content doesn't have scheduled_date)
         start_of_day = datetime.combine(target_date, datetime.min.time()).isoformat()
         end_of_day = (datetime.combine(target_date, datetime.max.time())).isoformat()
 
@@ -298,29 +331,39 @@ async def get_content_by_date(
             .lte("created_at", end_of_day) \
             .order("created_at", desc=True) \
             .execute()
-        
+
         content_items = response.data if response.data else []
         
-        # Format response
+        # Format response (from created_content table)
         formatted_content = []
         for item in content_items:
             # Normalize platform name to lowercase for consistent filtering
             platform_value = item.get("platform", "unknown")
             if isinstance(platform_value, str):
                 platform_value = platform_value.lower().strip()
-            
+
+            # Get images from created_content.images array
+            images = item.get("images", [])
+            if not isinstance(images, list):
+                images = [images] if images else []
+
+            # Map status back for frontend: "generated" -> "draft"
+            display_status = item.get("status", "generated")
+            if display_status == "generated":
+                display_status = "draft"
+
             formatted_item = {
                 "id": item["id"],
                 "title": item.get("title", "Untitled"),
                 "content": item.get("content", ""),
                 "platform": platform_value,
-                "scheduled_at": f"{item.get('scheduled_date')}T{item.get('scheduled_time', '12:00:00')}",
-                "status": item.get("status", "draft"),
+                "scheduled_at": item.get("created_at"),  # Use created_at since no scheduled_date in created_content
+                "status": display_status,  # Map back to draft for frontend
                 "created_at": item.get("created_at"),
-                "media_url": item.get("primary_image_url"),  # Use primary_image_url from content_posts
+                "media_url": images[0] if images else None,  # Use first image from images array
                 "hashtags": item.get("hashtags", []),
-                "post_type": item.get("post_type", "text"),
-                "campaign_id": item.get("campaign_id"),
+                "content_type": item.get("content_type", "post"),  # created_content uses content_type
+                "images": images,  # Include full images array
                 "metadata": item.get("metadata", {})
             }
             formatted_content.append(formatted_item)

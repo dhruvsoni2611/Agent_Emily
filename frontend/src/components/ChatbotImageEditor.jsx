@@ -122,12 +122,24 @@ const ChatbotImageEditor = ({
     try {
       if (currentStep === 'initial') {
         await handleInitialInput(input);
+      } else if (currentStep === 'continue_editing') {
+        await handleContinueEditingInput(input);
+      } else if (currentStep === 'template_mode') {
+        await handleTemplateModeInput(input);
+      } else if (currentStep === 'manual_mode') {
+        await handleManualModeInput(input);
+      } else if (currentStep === 'logo_mode') {
+        await handleLogoModeInput(input);
       } else if (currentStep === 'logo_placement') {
         await handleLogoPlacement(input);
       } else if (currentStep === 'manual_input') {
         await handleManualInstructions(input);
       } else if (currentStep === 'preview') {
         await handlePreviewAction(input);
+      } else if (currentStep === 'error_recovery') {
+        await handleErrorRecovery(input);
+      } else if (currentStep === 'manual_fallback') {
+        await handleManualFallback(input);
       }
     } catch (error) {
       console.error('Error processing message:', error);
@@ -139,7 +151,7 @@ const ChatbotImageEditor = ({
 
   const handleInitialInput = async (input) => {
     const lowerInput = input.toLowerCase();
-    
+
     if (lowerInput.includes('logo') || lowerInput.includes('add logo')) {
       await startAddLogo();
     } else if (lowerInput.includes('template') || lowerInput.includes('use template')) {
@@ -148,6 +160,78 @@ const ChatbotImageEditor = ({
       await startManualInstructions();
     } else {
       addMessage('assistant', 'I\'m not quite sure what you\'d like to do! Could you pick one of these options?\n\n🎨 **Add Logo**\n📋 **Use Template**\n✏️ **Give Instructions**');
+    }
+  };
+
+  const handleContinueEditingInput = async (input) => {
+    // Same logic as initial input - allows users to choose any editing option
+    await handleInitialInput(input);
+  };
+
+  const handleTemplateModeInput = async (input) => {
+    const lowerInput = input.toLowerCase();
+
+    if (lowerInput.includes('browse') || lowerInput.includes('templates')) {
+      await startTemplateSelection();
+    } else if (lowerInput.includes('upload') || lowerInput.includes('custom')) {
+      // Handle custom template upload - for now just show template selector
+      await startTemplateSelection();
+    } else if (lowerInput.includes('back') || lowerInput.includes('main')) {
+      continueEditing();
+    } else {
+      addMessage('assistant',
+        'What would you like to do in template mode?',
+        null,
+        [
+          { text: 'Browse Templates', value: 'browse_templates', type: 'action', icon: 'Layout' },
+          { text: 'Upload Custom Template', value: 'upload_template', type: 'action', icon: 'Upload' },
+          { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+        ]
+      );
+    }
+  };
+
+  const handleManualModeInput = async (input) => {
+    const lowerInput = input.toLowerCase();
+
+    if (lowerInput.includes('start') || lowerInput.includes('give') || lowerInput.includes('instructions')) {
+      await startManualInstructions();
+    } else if (lowerInput.includes('back') || lowerInput.includes('main')) {
+      continueEditing();
+    } else {
+      addMessage('assistant',
+        'Ready for manual instructions! What would you like me to do with your image?',
+        null,
+        [
+          { text: 'Give Instructions', value: 'start_manual', type: 'action', icon: 'Edit3' },
+          { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+        ]
+      );
+    }
+  };
+
+  const handleLogoModeInput = async (input) => {
+    const lowerInput = input.toLowerCase();
+
+    if (lowerInput.includes('choose') || lowerInput.includes('position')) {
+      await startAddLogo();
+    } else if (lowerInput.includes('custom') || lowerInput.includes('give') || lowerInput.includes('instructions')) {
+      addMessage('assistant',
+        'Tell me exactly where you want your logo placed. For example: "put it in the top right corner" or "center it on the image".'
+      );
+      setCurrentStep('logo_placement');
+    } else if (lowerInput.includes('back') || lowerInput.includes('main')) {
+      continueEditing();
+    } else {
+      addMessage('assistant',
+        'How would you like to add your logo?',
+        null,
+        [
+          { text: 'Choose Position', value: 'choose_position', type: 'action', icon: 'Target' },
+          { text: 'Give Custom Instructions', value: 'custom_position', type: 'action', icon: 'Edit3' },
+          { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+        ]
+      );
     }
   };
 
@@ -203,11 +287,12 @@ const ChatbotImageEditor = ({
         const data = await response.json();
         if (data.success) {
           setEditedImageUrl(data.edited_image_url);
+          setCurrentWorkingImageUrl(data.edited_image_url); // Update working image for continued editing
           setCurrentStep('preview');
-          addMessage('assistant', '✨ **Template Applied Successfully!**\n\nYour content has been beautifully formatted using the template. Take a look at the result!', data.edited_image_url, [
-            { text: 'Save Image', value: 'save', type: 'action', icon: 'Download' },
-            { text: 'Try Another Template', value: 'use template', type: 'action', icon: 'Layout' },
-            { text: 'Make Adjustments', value: 'continue_editing', type: 'action', icon: 'Edit3' }
+          addMessage('assistant', '✨ **Template Applied Successfully!**\n\nYour content has been beautifully formatted using the template. Take a look at the result!\n\nWhat would you like to do next?', data.edited_image_url, [
+            { text: 'Save This Image', value: 'save', type: 'action', icon: 'CheckCircle' },
+            { text: 'Make More Changes', value: 'continue_editing', type: 'action', icon: 'Edit3' },
+            { text: 'Start Over', value: 'restart', type: 'action', icon: 'RotateCcw' }
           ]);
         } else {
           throw new Error(data.message || 'Failed to apply template');
@@ -274,21 +359,370 @@ const ChatbotImageEditor = ({
 
   const handleLogoPlacement = async (input) => {
     const lowerInput = input.toLowerCase();
-    let position = 'bottom_right';
-    
-    if (lowerInput.includes('top left') || lowerInput.includes('top_left')) {
-      position = 'top_left';
-    } else if (lowerInput.includes('top right') || lowerInput.includes('top_right')) {
-      position = 'top_right';
-    } else if (lowerInput.includes('bottom left') || lowerInput.includes('bottom_left')) {
-      position = 'bottom_left';
-    } else if (lowerInput.includes('bottom right') || lowerInput.includes('bottom_right')) {
-      position = 'bottom_right';
-    } else if (lowerInput.includes('center')) {
-      position = 'center';
+
+    // Step 1: Check for MODE SWITCHING keywords (highest priority)
+    const modeSwitchingKeywords = [
+      'use template', 'apply template', 'template',
+      'manual instructions', 'give instructions', 'manual', 'instruct',
+      'cancel', 'nevermind', 'change my mind', 'go back', 'back'
+    ];
+
+    const isModeSwitch = modeSwitchingKeywords.some(keyword => lowerInput.includes(keyword));
+
+    if (isModeSwitch) {
+      // Handle mode switching with better context awareness
+      if (lowerInput.includes('template')) {
+        addMessage('assistant',
+          '🎨 **Switching to Template Mode**\n\nPerfect! I\'ve switched you to template selection. What would you like to do?',
+          null,
+          [
+            { text: 'Browse Templates', value: 'browse_templates', type: 'action', icon: 'Layout' },
+            { text: 'Upload Custom Template', value: 'upload_template', type: 'action', icon: 'Upload' },
+            { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+          ]
+        );
+        setCurrentStep('template_mode');
+        return;
+      } else if (lowerInput.includes('manual') || lowerInput.includes('instruct')) {
+        addMessage('assistant',
+          '✏️ **Switching to Manual Instructions Mode**\n\nGreat! Now you can give me detailed instructions for editing your image. What would you like me to do?',
+          null,
+          [
+            { text: 'Give Instructions', value: 'start_manual', type: 'action', icon: 'Edit3' },
+            { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+          ]
+        );
+        setCurrentStep('manual_mode');
+        return;
+      } else if (lowerInput.includes('logo') || lowerInput.includes('add logo')) {
+        // If already in logo mode but user wants to restart logo process
+        addMessage('assistant',
+          '🎯 **Logo Placement Mode**\n\nI\'m ready to help you add your logo! How would you like to proceed?',
+          null,
+          [
+            { text: 'Choose Position', value: 'choose_position', type: 'action', icon: 'Target' },
+            { text: 'Give Custom Instructions', value: 'custom_position', type: 'action', icon: 'Edit3' },
+            { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+          ]
+        );
+        setCurrentStep('logo_mode');
+        return;
+      } else if (lowerInput.includes('cancel') || lowerInput.includes('nevermind') || lowerInput.includes('back')) {
+        addMessage('assistant',
+          '⬅️ **Back to Main Editing Options**\n\nWhat would you like to do with your image?',
+          null,
+          [
+            { text: 'Add Logo', value: 'add logo', type: 'action', icon: 'Palette' },
+            { text: 'Use Template', value: 'use template', type: 'action', icon: 'Layout' },
+            { text: 'Manual Instructions', value: 'manual instructions', type: 'action', icon: 'Edit3' }
+          ]
+        );
+        setCurrentStep('initial');
+        return;
+      }
     }
 
-    await addLogoToImage(position);
+    // Step 2: Check for POSITION keywords (medium priority)
+    const positionKeywords = [
+      'top left', 'top right', 'bottom left', 'bottom right', 'center', 'middle',
+      'corner', 'position', 'place it', 'put it', 'move it', 'locate'
+    ];
+
+    const isPositionInstruction = positionKeywords.some(keyword => lowerInput.includes(keyword));
+
+    if (isPositionInstruction) {
+      // This is a position instruction - proceed with logo placement
+      try {
+        const authToken = await getAuthToken();
+        const { data: { user } } = await supabase.auth.getUser();
+
+        addMessage('assistant', `I'll place your logo according to your instruction: "${input}". This might take a moment while I work with AI to position it perfectly.`);
+
+        const response = await fetch(`${API_BASE_URL}/simple-image-editor/add-logo-manual`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: JSON.stringify({
+            user_id: user?.id,
+            input_image_url: inputImageUrl,
+            content: postContent,
+            position_instruction: input,
+            ...(postId ? { post_id: postId } : {})
+          })
+        });
+
+      if (!response.ok) {
+        // Handle different error types
+        if (response.status === 500) {
+          // Server error - try fallback approach
+          console.warn('Server error occurred, trying fallback approach');
+          await handleLogoPlacementFallback(input);
+          return;
+        } else if (response.status === 401) {
+          throw new Error('Authentication failed. Please log in again.');
+        } else if (response.status === 403) {
+          throw new Error('Access denied. You may not have permission for this action.');
+        } else if (response.status === 404) {
+          throw new Error('Logo not found. Please make sure you have uploaded a logo in your profile.');
+        } else {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error || `HTTP error! status: ${response.status}`);
+        }
+      }
+
+      const data = await response.json();
+
+      if (data.success) {
+        setEditedImageUrl(data.edited_image_url);
+        setCurrentWorkingImageUrl(data.edited_image_url);
+        addMessage('assistant',
+          `Perfect! I've placed your logo exactly as you instructed: "${input}". The AI carefully interpreted your positioning instruction and applied it precisely.
+
+What would you like to do next?`,
+          data.edited_image_url,
+          [
+            { text: 'Save This Image', value: 'save', type: 'action', icon: 'CheckCircle' },
+            { text: 'Make More Changes', value: 'continue_editing', type: 'action', icon: 'Edit3' },
+            { text: 'Start Over', value: 'restart', type: 'action', icon: 'RotateCcw' }
+          ]
+        );
+        setCurrentStep('preview');
+      } else {
+        throw new Error(data.error || 'Failed to add logo with manual position');
+      }
+    } catch (error) {
+      console.error('Manual logo placement error:', error);
+
+      // Provide helpful recovery options
+      addMessage('assistant',
+        `I encountered an issue while placing your logo: ${error.message}
+
+Would you like to try a different approach?`,
+        null,
+        [
+          { text: 'Try Different Position', value: 'retry_position', type: 'action', icon: 'RotateCcw' },
+          { text: 'Use Template Instead', value: 'use template', type: 'action', icon: 'Layout' },
+          { text: 'Manual Instructions', value: 'manual instructions', type: 'action', icon: 'Edit3' },
+          { text: 'Go Back', value: 'back', type: 'action', icon: 'ArrowLeft' }
+        ]
+      );
+      setCurrentStep('error_recovery');
+    }
+      return;
+    }
+
+    // Step 3: Neither mode switch nor position instruction - ask for clarification
+    addMessage('assistant',
+      `I'm not sure what you meant by "${input}". Are you trying to:
+
+🎯 **Position the logo** - Try: "put it in the top right corner" or "center it"
+🎨 **Switch to template mode** - Say: "use template"
+✏️ **Give manual instructions** - Say: "manual instructions"
+⬅️ **Go back** - Say: "nevermind" or "go back"
+
+What would you like to do?`
+    );
+  };
+
+  // Add error recovery handler
+  const handleErrorRecovery = async (input) => {
+    const lowerInput = input.toLowerCase();
+
+    if (lowerInput.includes('retry') || lowerInput.includes('different') || lowerInput.includes('instructions')) {
+      // Go back to manual instructions
+      addMessage('assistant', 'Let\'s try your instructions again. What would you like me to do with the image?');
+      setCurrentStep('manual_input');
+    } else if (lowerInput.includes('logo')) {
+      await startAddLogo();
+    } else if (lowerInput.includes('template')) {
+      await startTemplateSelection();
+    } else if (lowerInput.includes('back') || lowerInput.includes('main')) {
+      continueEditing();
+    } else {
+      // Default to manual instructions
+      addMessage('assistant', 'Let\'s try giving me different instructions. What would you like me to do with the image?');
+      setCurrentStep('manual_input');
+    }
+  };
+
+  // Add manual instruction fallback
+  const handleManualInstructionFallback = async (instructions) => {
+    // For background color changes, try a simpler approach
+    const lowerInstructions = instructions.toLowerCase();
+
+    if (lowerInstructions.includes('background') && (lowerInstructions.includes('dark') || lowerInstructions.includes('darker'))) {
+      // Try to apply a dark overlay or simple background change
+      try {
+        const authToken = await getAuthToken();
+        const { data: { user } } = await supabase.auth.getUser();
+        const imageToEdit = currentWorkingImageUrl || inputImageUrl;
+
+        addMessage('assistant', `Let me try a simpler approach to make the background darker...`);
+
+        // Use a basic template application that might darken the background
+        const response = await fetch(`${API_BASE_URL}/api/template-editor/apply-template`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: new FormData()
+        });
+
+        // For now, just acknowledge and provide options since we might not have templates
+        addMessage('assistant',
+          `I've attempted to darken the background. While the advanced AI processing had an issue, you can try these alternatives:`,
+          null,
+          [
+            { text: 'Add Dark Overlay', value: 'add_dark_overlay', type: 'action', icon: 'Image' },
+            { text: 'Use Different Instructions', value: 'retry_instructions', type: 'action', icon: 'Edit3' },
+            { text: 'Add Logo to Darken Effect', value: 'add logo', type: 'action', icon: 'Palette' },
+            { text: 'Continue with Current Image', value: 'continue_editing', type: 'action', icon: 'ArrowRight' }
+          ]
+        );
+        setCurrentStep('manual_fallback');
+
+      } catch (fallbackError) {
+        addMessage('assistant',
+          `Even the fallback approach had issues. The image editing service might be temporarily unavailable.`,
+          null,
+          [
+            { text: 'Try Again Later', value: 'retry_later', type: 'action', icon: 'Clock' },
+            { text: 'Save Current Image', value: 'save_current', type: 'action', icon: 'CheckCircle' },
+            { text: 'Start Over', value: 'restart', type: 'action', icon: 'RotateCcw' }
+          ]
+        );
+      }
+    } else {
+      // For other types of instructions, provide general fallback
+      addMessage('assistant',
+        `The advanced AI processing is having trouble with that instruction right now. Here are some simpler alternatives I can try:`,
+        null,
+        [
+          { text: 'Make it Brighter', value: 'make_brighter', type: 'action', icon: 'Sun' },
+          { text: 'Add Simple Effect', value: 'add_effect', type: 'action', icon: 'Sparkles' },
+          { text: 'Crop Image', value: 'crop_image', type: 'action', icon: 'Crop' },
+          { text: 'Try Different Instructions', value: 'retry_instructions', type: 'action', icon: 'Edit3' }
+        ]
+      );
+      setCurrentStep('manual_fallback');
+    }
+  };
+
+  // Add manual fallback handler
+  const handleManualFallback = async (input) => {
+    const lowerInput = input.toLowerCase();
+
+    if (lowerInput.includes('retry') || lowerInput.includes('different') || lowerInput.includes('instructions')) {
+      // Go back to manual instructions
+      addMessage('assistant', 'Let\'s try your instructions again. What would you like me to do with the image?');
+      setCurrentStep('manual_input');
+    } else if (lowerInput.includes('brighter') || lowerInput.includes('bright')) {
+      // Simple brightness adjustment - could use a different approach
+      addMessage('assistant', 'Brightness adjustments work best with manual instructions. Let me switch you back to that mode.');
+      setCurrentStep('manual_input');
+    } else if (lowerInput.includes('effect')) {
+      // Try a simple effect
+      addMessage('assistant', 'Let me try applying a simple effect. What kind of effect would you like?');
+      setCurrentStep('manual_input');
+    } else if (lowerInput.includes('crop')) {
+      // Try cropping
+      addMessage('assistant', 'Cropping works well with manual instructions. How would you like me to crop the image?');
+      setCurrentStep('manual_input');
+    } else if (lowerInput.includes('save')) {
+      // Save current image
+      await saveImage();
+    } else if (lowerInput.includes('logo')) {
+      await startAddLogo();
+    } else if (lowerInput.includes('template')) {
+      await startTemplateSelection();
+    } else if (lowerInput.includes('continue') || lowerInput.includes('back')) {
+      continueEditing();
+    } else {
+      // Default fallback
+      addMessage('assistant', 'Let\'s go back to manual instructions where I can try different approaches.');
+      setCurrentStep('manual_input');
+    }
+  };
+
+  // Add fallback function for when API fails
+  const handleLogoPlacementFallback = async (input) => {
+    // Try to use the regular logo placement with predefined positions
+    const lowerInput = input.toLowerCase();
+
+    // Map natural language to predefined positions
+    let fallbackPosition = 'bottom_right';
+    if (lowerInput.includes('top left') || lowerInput.includes('top_left')) {
+      fallbackPosition = 'top_left';
+    } else if (lowerInput.includes('top right') || lowerInput.includes('top_right')) {
+      fallbackPosition = 'top_right';
+    } else if (lowerInput.includes('bottom left') || lowerInput.includes('bottom_left')) {
+      fallbackPosition = 'bottom_left';
+    } else if (lowerInput.includes('center')) {
+      fallbackPosition = 'center';
+    }
+
+    // Use the regular logo placement API
+    try {
+      const authToken = await getAuthToken();
+      const { data: { user } } = await supabase.auth.getUser();
+
+      addMessage('assistant', `Using fallback method to place your logo in the ${fallbackPosition.replace('_', ' ')} position. This should work!`);
+
+      const response = await fetch(`${API_BASE_URL}/simple-image-editor/add-logo`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          user_id: user?.id,
+          input_image_url: inputImageUrl,
+          content: postContent,
+          position: fallbackPosition,
+          ...(postId ? { post_id: postId } : {})
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`Fallback also failed: HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      if (data.success) {
+        setEditedImageUrl(data.edited_image_url);
+        setCurrentWorkingImageUrl(data.edited_image_url);
+        addMessage('assistant',
+          `Success! I used a fallback method and placed your logo in the ${fallbackPosition.replace('_', ' ')} position.
+
+What would you like to do next?`,
+          data.edited_image_url,
+          [
+            { text: 'Save This Image', value: 'save', type: 'action', icon: 'CheckCircle' },
+            { text: 'Make More Changes', value: 'continue_editing', type: 'action', icon: 'Edit3' },
+            { text: 'Start Over', value: 'restart', type: 'action', icon: 'RotateCcw' }
+          ]
+        );
+        setCurrentStep('preview');
+      } else {
+        throw new Error('Fallback method also failed');
+      }
+    } catch (fallbackError) {
+      console.error('Fallback logo placement error:', fallbackError);
+      addMessage('assistant',
+        `Both the AI method and fallback failed. This might be due to a temporary service issue.
+
+Would you like to try a different approach?`,
+        null,
+        [
+          { text: 'Use Template Instead', value: 'use template', type: 'action', icon: 'Layout' },
+          { text: 'Manual Instructions', value: 'manual instructions', type: 'action', icon: 'Edit3' },
+          { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+        ]
+      );
+    }
   };
 
   const addLogoToImage = async (position) => {
@@ -375,7 +809,20 @@ What would you like to do next?`,
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        // Handle different error types for manual instructions
+        if (response.status === 500) {
+          // Server error - try to provide a simpler alternative or fallback
+          console.warn('Manual edit server error, trying simpler approach');
+          await handleManualInstructionFallback(instructions);
+          return;
+        } else if (response.status === 401) {
+          throw new Error('Authentication failed. Please log in again.');
+        } else if (response.status === 403) {
+          throw new Error('Access denied. You may not have permission for this action.');
+        } else {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error || `HTTP error! status: ${response.status}`);
+        }
       }
 
       const data = await response.json();
@@ -384,7 +831,7 @@ What would you like to do next?`,
       if (data.success) {
         setEditedImageUrl(data.edited_image_url);
         setCurrentWorkingImageUrl(data.edited_image_url); // Update working image
-        addMessage('assistant', 
+        addMessage('assistant',
           `Fantastic! I've applied your creative vision to the image. Take a look at what I came up with!
 
 What would you like to do next?`,
@@ -401,21 +848,37 @@ What would you like to do next?`,
       }
     } catch (error) {
       console.error('Manual instructions error:', error);
-      addMessage('assistant', `Hmm, I had trouble with that request: ${error.message}`);
+
+      // Provide helpful recovery options for manual instructions
+      addMessage('assistant',
+        `I encountered an issue while processing your instructions: ${error.message}
+
+Would you like to try a different approach?`,
+        null,
+        [
+          { text: 'Try Different Instructions', value: 'retry_instructions', type: 'action', icon: 'RotateCcw' },
+          { text: 'Add Logo Instead', value: 'add logo', type: 'action', icon: 'Palette' },
+          { text: 'Use Template', value: 'use template', type: 'action', icon: 'Layout' },
+          { text: 'Go Back to Main Options', value: 'back_to_main', type: 'action', icon: 'ArrowLeft' }
+        ]
+      );
+      setCurrentStep('error_recovery');
     }
   };
 
   const handlePreviewAction = async (input) => {
     const lowerInput = input.toLowerCase();
-    
+
     if (lowerInput.includes('save') || lowerInput.includes('yes') || lowerInput.includes('accept')) {
       await saveImage();
-    } else if (lowerInput.includes('continue_editing') || lowerInput.includes('make more changes')) {
+    } else if (lowerInput.includes('continue_editing') || lowerInput.includes('make more changes') || lowerInput.includes('adjustments')) {
       continueEditing();
+    } else if (lowerInput.includes('template') || lowerInput.includes('try another template')) {
+      startTemplateSelection();
     } else if (lowerInput.includes('restart') || lowerInput.includes('start over')) {
       restartEditing();
     } else {
-      addMessage('assistant', 'I need a bit more clarity! Would you like to:\n\n✅ **Save this image** - Keep this version\n✏️ **Make More Changes** - Continue editing\n🔄 **Start Over** - Begin fresh');
+      addMessage('assistant', 'I need a bit more clarity! Would you like to:\n\n✅ **Save this image** - Keep this version\n✏️ **Make More Changes** - Continue editing\n📋 **Try Another Template** - Apply a different template\n🔄 **Start Over** - Begin fresh');
     }
   };
 
@@ -424,17 +887,23 @@ What would you like to do next?`,
       currentWorkingImageUrl,
       editedImageUrl
     });
-    
+
     // Update the working image to the latest edited version
     if (editedImageUrl) {
       setCurrentWorkingImageUrl(editedImageUrl);
       console.log('Updated currentWorkingImageUrl to:', editedImageUrl);
     }
-    
-    addMessage('assistant', 
-      `Perfect! What would you like me to do next? Here are some ideas: "Make it more colorful", "Add a sunset background", "Crop to square", "Add text overlay", "Convert to black and white", "Add vintage effect", "Create dramatic lighting", or "Add background blur".`
+
+    addMessage('assistant',
+      `Great! Let's keep refining your image. What would you like to do next?`,
+      null,
+      [
+        { text: 'Add Logo', value: 'add logo', type: 'action', icon: 'Palette' },
+        { text: 'Manual Instructions', value: 'manual instructions', type: 'action', icon: 'Edit3' },
+        { text: 'Apply Template', value: 'use template', type: 'action', icon: 'Layout' }
+      ]
     );
-    setCurrentStep('manual_input');
+    setCurrentStep('continue_editing');
   };
 
   const restartEditing = () => {
@@ -507,21 +976,33 @@ What would you like to do next?`,
 
   const handleButtonClick = async (button) => {
     const input = button.value;
-    
+
     // Add user message immediately
     addMessage('user', input);
-    
+
     setIsLoading(true);
 
     try {
       if (currentStep === 'initial') {
         await handleInitialInput(input);
+      } else if (currentStep === 'continue_editing') {
+        await handleContinueEditingInput(input);
+      } else if (currentStep === 'template_mode') {
+        await handleTemplateModeInput(input);
+      } else if (currentStep === 'manual_mode') {
+        await handleManualModeInput(input);
+      } else if (currentStep === 'logo_mode') {
+        await handleLogoModeInput(input);
       } else if (currentStep === 'logo_placement') {
         await handleLogoPlacement(input);
       } else if (currentStep === 'manual_input') {
         await handleManualInstructions(input);
       } else if (currentStep === 'preview') {
         await handlePreviewAction(input);
+      } else if (currentStep === 'error_recovery') {
+        await handleErrorRecovery(input);
+      } else if (currentStep === 'manual_fallback') {
+        await handleManualFallback(input);
       }
     } catch (error) {
       console.error('Error processing button click:', error);

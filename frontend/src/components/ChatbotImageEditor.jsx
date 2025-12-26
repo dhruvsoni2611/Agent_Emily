@@ -51,10 +51,18 @@ const ChatbotImageEditor = ({
   const [showTemplateSelector, setShowTemplateSelector] = useState(false);
   
   const messagesEndRef = useRef(null);
+  const inputRef = useRef(null);
 
   useEffect(() => {
     if (isOpen) {
       initializeChat();
+      // Focus the input field when modal opens
+      // Use longer delay to ensure main chat stops trying to focus first
+      setTimeout(() => {
+        if (isOpen && inputRef.current) {
+          inputRef.current.focus();
+        }
+      }, 400);
     }
   }, [isOpen]);
 
@@ -976,6 +984,7 @@ Would you like to try a different approach?`,
 
   const handleButtonClick = async (button) => {
     const input = button.value;
+    const buttonType = button.type;
 
     // Add user message immediately
     addMessage('user', input);
@@ -983,26 +992,44 @@ Would you like to try a different approach?`,
     setIsLoading(true);
 
     try {
-      if (currentStep === 'initial') {
-        await handleInitialInput(input);
-      } else if (currentStep === 'continue_editing') {
-        await handleContinueEditingInput(input);
-      } else if (currentStep === 'template_mode') {
-        await handleTemplateModeInput(input);
-      } else if (currentStep === 'manual_mode') {
-        await handleManualModeInput(input);
-      } else if (currentStep === 'logo_mode') {
-        await handleLogoModeInput(input);
-      } else if (currentStep === 'logo_placement') {
-        await handleLogoPlacement(input);
-      } else if (currentStep === 'manual_input') {
-        await handleManualInstructions(input);
-      } else if (currentStep === 'preview') {
-        await handlePreviewAction(input);
-      } else if (currentStep === 'error_recovery') {
-        await handleErrorRecovery(input);
-      } else if (currentStep === 'manual_fallback') {
-        await handleManualFallback(input);
+      // DIRECT BUTTON ACTIONS - Bypass all complex logic
+      if (buttonType === 'position') {
+        // Position buttons go directly to logo placement
+        await addLogoToImage(input);
+      } else if (buttonType === 'action') {
+        // Action buttons - direct execution based on current step and value
+        if (input === 'add logo') {
+          await startAddLogo();
+        } else if (input === 'use template') {
+          await startTemplateSelection();
+        } else if (input === 'manual instructions' || input === 'start_manual') {
+          await startManualInstructions();
+        } else if (input === 'save') {
+          await saveImage();
+        } else if (input === 'continue_editing') {
+          continueEditing();
+        } else if (input === 'restart') {
+          restartEditing();
+        } else if (input === 'browse_templates') {
+          await startTemplateSelection();
+        } else if (input === 'choose_position') {
+          await startAddLogo();
+        } else if (input === 'custom_position') {
+          addMessage('assistant',
+            'Tell me exactly where you want your logo placed. For example: "put it in the top right corner" or "center it on the image".'
+          );
+          setCurrentStep('logo_placement');
+        } else if (input === 'back_to_main' || input === 'back') {
+          continueEditing();
+        } else if (input === 'retry_instructions') {
+          addMessage('assistant', 'Let\'s try your instructions again. What would you like me to do with the image?');
+          setCurrentStep('manual_input');
+        } else if (input === 'retry_position') {
+          await startAddLogo();
+        } else {
+          // Fallback for any other action buttons
+          continueEditing();
+        }
       }
     } catch (error) {
       console.error('Error processing button click:', error);
@@ -1038,8 +1065,8 @@ Would you like to try a different approach?`,
   if (!isOpen) return null;
 
   return (
-    <div className="fixed bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 md:left-48 xl:left-64" style={{ right: '0', top: '0', bottom: '0' }}>
-      <div className="bg-white rounded-2xl shadow-2xl w-[70vw] h-[90vh] flex flex-col overflow-hidden">
+    <div className="fixed bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 md:left-48 xl:left-64" style={{ right: '0', top: '0', bottom: '0' }} onClick={(e) => e.stopPropagation()}>
+      <div className="bg-white rounded-2xl shadow-2xl w-[70vw] h-[90vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-gray-200">
           <h2 className="text-xl font-bold text-gray-800">Image Editor</h2>
@@ -1175,6 +1202,7 @@ Would you like to try a different approach?`,
             <div className="p-6 border-t border-gray-200 bg-gray-50">
               <div className="flex space-x-2">
                 <input
+                  ref={inputRef}
                   type="text"
                   value={userInput}
                   onChange={(e) => setUserInput(e.target.value)}

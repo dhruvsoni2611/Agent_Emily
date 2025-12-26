@@ -3,12 +3,12 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useNotifications } from '../contexts/NotificationContext'
 import { supabase } from '../lib/supabase'
-import { Send, User, Mic, Sparkles, Bot, Copy, Reply, Trash2, Heart, MessageCircle, Share2, Bookmark, MoreHorizontal, RefreshCw, Instagram, Facebook, Linkedin, Youtube, Twitter, X, Image, Edit, FileText } from 'lucide-react'
+import { Send, User, Mic, Sparkles, Bot, Copy, Reply, Trash2, Heart, MessageCircle, Share2, Bookmark, MoreHorizontal, RefreshCw, Instagram, Facebook, Linkedin, Youtube, Twitter, X, Image, Edit, FileText, CheckCircle } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { socialMediaService } from '../services/socialMedia'
 import { contentAPI } from '../services/content'
-import ChatbotTemplateEditor from './ChatbotTemplateEditor'
+import ChatbotImageEditor from './ChatbotImageEditor'
 
 // Get API URL with proper fallback
 const getApiBaseUrl = () => {
@@ -40,6 +40,9 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
   const [replyingToMessage, setReplyingToMessage] = useState(null)
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
+  const captionMessagesEndRef = useRef(null)
+  const captionChatInputRef = useRef(null)
+  const manualCaptionInputRef = useRef(null)
   const isLoadingConversationsRef = useRef(false)
   const recognitionRef = useRef(null)
   const synthesisRef = useRef(null)
@@ -54,8 +57,8 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
   // Add state for post modal
   const [selectedPost, setSelectedPost] = useState(null)
   const [showPostModal, setShowPostModal] = useState(false)
-  // Add state for template editor modal
-  const [showTemplateEditor, setShowTemplateEditor] = useState(false)
+  // Add state for image editor modal
+  const [showImageEditor, setShowImageEditor] = useState(false)
   const [editingPostId, setEditingPostId] = useState(null)
   const [editingTask, setEditingTask] = useState(null)
   const [editingPostData, setEditingPostData] = useState(null)
@@ -64,6 +67,14 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
   const [captionEditorValue, setCaptionEditorValue] = useState('')
   const [captionEditInstruction, setCaptionEditInstruction] = useState('')
   const [isApplyingInstruction, setIsApplyingInstruction] = useState(false)
+
+  // Add chatbot caption editor states
+  const [captionChatMessages, setCaptionChatMessages] = useState([])
+  const [captionChatInput, setCaptionChatInput] = useState('')
+  const [captionEditingMode, setCaptionEditingMode] = useState('ai') // 'ai' or 'manual'
+  const [currentCaption, setCurrentCaption] = useState('') // Will be set to 'Loading...' initially
+  const [captionChatLoading, setCaptionChatLoading] = useState(false)
+
   const [dateFilterState, setDateFilterState] = useState({
     messageId: null,
     date: '',
@@ -75,6 +86,292 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" })
+  }
+
+  // Scroll to bottom of caption chat
+  const scrollCaptionChatToBottom = () => {
+    captionMessagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }
+
+  // Initialize caption editor with current content
+  const initializeCaptionEditor = async () => {
+    if (!editingPostId) return
+
+    try {
+      // Extract content and hashtags based on content type
+      let initialCaption = ''
+      let hashtags = []
+
+      if (editingTask === 'blog' || editingPostData?.content_type === 'blog') {
+        // For blogs, fetch from blog_posts table
+        const blogResponse = await fetch(`${API_BASE_URL}/blogs/${editingPostId}`, {
+          headers: {
+            'Authorization': `Bearer ${await getAuthToken()}`
+          }
+        })
+        if (blogResponse.ok) {
+          const blogData = await blogResponse.json()
+          const blog = blogData.blog || blogData
+          initialCaption = blog.content || ''
+          hashtags = blog.tags || []
+        }
+      } else {
+        // For social media posts, fetch from created_content table
+        // Since there's no direct API endpoint, we'll use the editingPostData
+        // and enhance it by fetching from Supabase directly if needed
+        const { data: { session } } = await supabase.auth.getSession()
+
+        const { data: contentData, error } = await supabase
+          .from('created_content')
+          .select('content, hashtags')
+          .eq('id', editingPostId)
+          .eq('user_id', session?.user?.id)
+          .single()
+
+        if (!error && contentData) {
+          initialCaption = contentData.content || ''
+          hashtags = contentData.hashtags || []
+        } else {
+          // Fallback to editingPostData
+          initialCaption = editingPostData?.content || ''
+          hashtags = editingPostData?.hashtags || []
+        }
+      }
+
+      // Construct full caption with hashtags
+      const fullCaption = initialCaption + (hashtags.length > 0 ? '\n\n' + hashtags.map(tag => '#' + tag.replace('#', '')).join(' ') : '')
+
+      // Ensure we have the full caption without any truncation
+      console.log('Full caption length:', fullCaption.length)
+      console.log('Full caption preview:', fullCaption.substring(0, 200))
+
+      console.log('Setting currentCaption:', fullCaption)
+      setCurrentCaption(fullCaption)
+      setCaptionEditorValue(fullCaption)
+
+               // Initialize chat with current caption
+               setCaptionChatMessages([{
+                 type: 'assistant',
+                 content: `Here's your current ${editingTask === 'blog' ? 'blog content' : 'caption'}:\n\n**${fullCaption}**\n\nHow would you like me to modify it? For example:\n• "Make it more engaging"\n• "Add more hashtags"\n• "Make it shorter"\n• "Change the tone to professional"\n\n💡 **Tip:** Use the "Save ${editingTask === 'blog' ? 'Content' : 'Caption'}" button or type "save" to save your changes.`
+               }])
+
+      setTimeout(() => scrollCaptionChatToBottom(), 100)
+    } catch (error) {
+      console.error('Error fetching caption data:', error)
+      // Fallback to editingPostData if API call fails
+      const initialCaption = editingPostData?.content || ''
+      const hashtags = editingPostData?.hashtags || []
+      const fullCaption = initialCaption + (hashtags.length > 0 ? '\n\n' + hashtags.map(tag => '#' + tag.replace('#', '')).join(' ') : '')
+
+      setCurrentCaption(fullCaption)
+      setCaptionEditorValue(fullCaption)
+
+      setCaptionChatMessages([{
+        type: 'assistant',
+        content: `Here's your current ${editingTask === 'blog' ? 'blog content' : 'caption'} (using cached data):\n\n**${fullCaption}**\n\nHow would you like me to modify it?`
+      }])
+
+      setTimeout(() => scrollCaptionChatToBottom(), 100)
+    }
+  }
+
+  // Initialize caption editor when modal opens
+  useEffect(() => {
+    if (showCaptionEditor && editingPostId) {
+      // Set loading state and initialize
+      setCurrentCaption('Loading caption...')
+      console.log('Modal opened, initializing caption editor...')
+      initializeCaptionEditor()
+    } else if (!showCaptionEditor) {
+      // Reset when modal closes
+      setCurrentCaption('')
+      setCaptionChatMessages([])
+      setCaptionEditingMode('ai')
+    }
+  }, [showCaptionEditor, editingPostId])
+
+  // Focus modal inputs when modals open
+  useEffect(() => {
+    if (showCaptionEditor && editingPostId) {
+      // Focus caption editor input after initialization
+      // Use longer delay to ensure main chat stops trying to focus first
+      setTimeout(() => {
+        focusModalInput()
+      }, 400) // Longer delay to ensure initialization completes and main chat stops focusing
+    }
+  }, [showCaptionEditor, editingPostId, captionEditingMode])
+
+  // Focus caption editor input when switching modes
+  useEffect(() => {
+    if (showCaptionEditor && editingPostId) {
+      setTimeout(() => {
+        focusModalInput()
+      }, 200) // Delay to ensure mode switch completes
+    }
+  }, [captionEditingMode])
+
+  // Save caption to Supabase
+  const saveCaption = async (captionToSave) => {
+    try {
+      console.log('🔍 Save Caption Debug:', {
+        editingPostId,
+        editingTask,
+        editingPostData: JSON.stringify(editingPostData, null, 2),
+        captionToSave: captionToSave,
+        captionLength: captionToSave?.length,
+        sourceTable: editingPostData?.source_table
+      })
+
+      const { data: { session } } = await supabase.auth.getSession()
+
+      // Use different endpoint based on content type
+      let endpoint
+      let requestBody
+
+      if (editingTask === 'blog' || editingPostData?.content_type === 'blog') {
+        endpoint = `${API_BASE_URL}/blogs/${editingPostId}/content`
+        requestBody = { content: captionToSave }
+        console.log('📝 Saving blog content to:', endpoint)
+      } else {
+        // Check if this post came from the editing manager (created_content table)
+        const isFromEditingManager = editingPostData?.source_table === 'created_content'
+        if (isFromEditingManager) {
+          endpoint = `${API_BASE_URL}/content/created-content/${editingPostId}/caption`
+          requestBody = { content: captionToSave }
+          console.log('📝 Saving created_content caption to:', endpoint)
+        } else {
+          endpoint = `${API_BASE_URL}/content/posts/${editingPostId}/caption`
+          requestBody = { content: captionToSave }
+          console.log('📝 Saving content_posts caption to:', endpoint)
+        }
+      }
+
+      console.log('📡 Making request to:', endpoint, 'with body:', requestBody)
+
+      const response = await fetch(endpoint, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`
+        },
+        body: JSON.stringify(requestBody)
+      })
+
+      console.log('📡 Response status:', response.status)
+      console.log('📡 Response headers:', Object.fromEntries(response.headers.entries()))
+
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(`Failed to save caption: ${errorText}`)
+      }
+
+      const data = await response.json()
+      console.log('📡 Save response data:', data)
+
+      const savedContent = data.content
+      const hashtagsSaved = savedContent?.hashtags?.length > 0
+      const contentLength = savedContent?.content?.length || 0
+
+      showSuccess(`${editingTask === 'blog' ? 'Content' : 'Caption'} saved successfully!`)
+
+      // Add success message to chat with details
+      let successMessage = `✅ **${editingTask === 'blog' ? 'Content' : 'Caption'} saved successfully!**\n\n`
+      successMessage += `Content saved (${contentLength} characters)`
+      if (hashtagsSaved) {
+        successMessage += ` with ${savedContent.hashtags.length} hashtag(s) extracted and saved separately`
+      }
+      successMessage += `.\n\nThe changes have been permanently saved. What would you like to do next?`
+
+      setCaptionChatMessages(prev => [...prev, {
+        type: 'assistant',
+        content: successMessage
+      }])
+
+      setTimeout(() => scrollCaptionChatToBottom(), 100)
+    } catch (error) {
+      console.error('Error saving caption:', error)
+      showError('Failed to save caption: ' + error.message)
+
+      // Add error message to chat
+      setCaptionChatMessages(prev => [...prev, {
+        type: 'assistant',
+        content: `❌ **Error saving ${editingTask === 'blog' ? 'content' : 'caption'}:** ${error.message}\n\nPlease try again or contact support if the problem persists.`
+      }])
+
+      setTimeout(() => scrollCaptionChatToBottom(), 100)
+    }
+  }
+
+  // Handle AI caption editing
+  const handleCaptionInstruction = async () => {
+    if (!captionChatInput.trim() || captionChatLoading) return
+
+    const instruction = captionChatInput.trim().toLowerCase()
+    setCaptionChatInput('')
+
+    // Check if user wants to save
+    const saveKeywords = ['save', 'save it', 'save the caption', 'save the content', 'save changes', 'keep it', 'save this']
+    if (saveKeywords.some(keyword => instruction.includes(keyword))) {
+      // Add user message
+      setCaptionChatMessages(prev => [...prev, {
+        type: 'user',
+        content: instruction
+      }])
+
+      // Save the current caption
+      await saveCaption(currentCaption)
+      return
+    }
+
+    // Add user message
+    setCaptionChatMessages(prev => [...prev, {
+      type: 'user',
+      content: instruction
+    }])
+
+    setCaptionChatLoading(true)
+    scrollCaptionChatToBottom()
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/chatbot/edit-caption`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${await getAuthToken()}`
+        },
+        body: JSON.stringify({
+          current_caption: currentCaption,
+          instruction: instruction,
+          content_type: editingTask === 'blog' ? 'blog' : 'caption'
+        })
+      })
+
+      const data = await response.json()
+
+      if (data.success) {
+        const newCaption = data.edited_caption
+        setCurrentCaption(newCaption)
+        setCaptionEditorValue(newCaption)
+
+        setCaptionChatMessages(prev => [...prev, {
+          type: 'assistant',
+          content: `Here's your edited ${editingTask === 'blog' ? 'content' : 'caption'}:\n\n**${newCaption}**\n\nWhat else would you like me to change? Or click "Save ${editingTask === 'blog' ? 'Content' : 'Caption'}" to save these changes.`
+        }])
+      } else {
+        setCaptionChatMessages(prev => [...prev, {
+          type: 'assistant',
+          content: `Sorry, I couldn't edit your ${editingTask === 'blog' ? 'content' : 'caption'}. Please try a different instruction.`
+        }])
+      }
+    } catch (error) {
+      setCaptionChatMessages(prev => [...prev, {
+        type: 'assistant',
+        content: `Error editing ${editingTask === 'blog' ? 'content' : 'caption'}: ${error.message}`
+      }])
+    } finally {
+      setCaptionChatLoading(false)
+      setTimeout(() => scrollCaptionChatToBottom(), 100)
+    }
   }
 
   // Helper function to check if any modal is open
@@ -102,18 +399,44 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
     return false
   }
 
+  // Helper function to focus the appropriate modal input
+  const focusModalInput = () => {
+    // Check which modal is open and focus the appropriate input
+    if (showCaptionEditor) {
+      // Focus caption editor input based on mode
+      if (captionEditingMode === 'ai' && captionChatInputRef.current) {
+        // Use longer delay to ensure main chat focus doesn't override
+        setTimeout(() => {
+          if (showCaptionEditor && captionChatInputRef.current) {
+            captionChatInputRef.current.focus()
+          }
+        }, 300)
+      } else if (captionEditingMode === 'manual' && manualCaptionInputRef.current) {
+        // Use longer delay to ensure main chat focus doesn't override
+        setTimeout(() => {
+          if (showCaptionEditor && manualCaptionInputRef.current) {
+            manualCaptionInputRef.current.focus()
+          }
+        }, 300)
+      }
+    }
+    // Image editor handles its own focus (ChatbotImageEditor component)
+    // Post modal doesn't have an input field to focus
+  }
+
   useEffect(() => {
     scrollToBottom()
-    // Aggressively refocus after messages update - NO RESTRICTIONS
-    if (inputRef.current && !isCallActive && !isLoading && !isStreaming) {
+    // Aggressively refocus after messages update - but only if no modals are open
+    const isAnyModalOpen = showImageEditor || showPostModal || showCaptionEditor
+    if (inputRef.current && !isCallActive && !isLoading && !isStreaming && !isAnyModalOpen) {
       // Use requestAnimationFrame for immediate refocus after messages update
       requestAnimationFrame(() => {
-        if (!isCallActive && !isLoading && !isStreaming && inputRef.current) {
+        if (!isCallActive && !isLoading && !isStreaming && !isAnyModalOpen && inputRef.current) {
           inputRef.current.focus()
         }
       })
     }
-  }, [messages, isLoading, isStreaming, isCallActive])
+  }, [messages, isLoading, isStreaming, isCallActive, showImageEditor, showPostModal, showCaptionEditor])
 
   // Auto-focus input when component mounts and maintain focus
   useEffect(() => {
@@ -127,9 +450,12 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
     return () => clearTimeout(timer)
   }, [])
 
-  // EXTRA AGGRESSIVE: Focus check on every render - NO RESTRICTIONS
+  // EXTRA AGGRESSIVE: Focus check on every render - but only if no modals are open
   useEffect(() => {
     if (isCallActive || isLoading || isStreaming) return
+    
+    const isAnyModalOpen = showImageEditor || showPostModal || showCaptionEditor
+    if (isAnyModalOpen) return
     
     // Use requestAnimationFrame to check focus after render
     requestAnimationFrame(() => {
@@ -139,14 +465,19 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
     })
   })
 
-  // Keep focus on input field at all times - NO RESTRICTIONS
+  // Keep focus on input field at all times - EXCEPT when modals are open
   useEffect(() => {
     if (isCallActive) return // Don't focus during calls
-    
+
     const maintainFocus = () => {
       if (!inputRef.current) return
-      
-      // ALWAYS focus - no restrictions, no conditions
+
+      // Don't focus if any modal is open
+      if (showImageEditor || showPostModal || showCaptionEditor) {
+        return
+      }
+
+      // Focus input only when no modals are open
       if (document.activeElement !== inputRef.current) {
         inputRef.current.focus()
       }
@@ -155,22 +486,45 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
     // Set up interval to check and maintain focus (EXTREMELY aggressive)
     const focusInterval = setInterval(maintainFocus, 25) // Check every 25ms
 
-    // Focus on any click - NO RESTRICTIONS
+    // Focus on any click - EXCEPT when modals are open
     const handleClick = (e) => {
       const target = e.target
-      
+
+      // Don't refocus if any modal is open
+      if (showImageEditor || showPostModal || showCaptionEditor) {
+        return
+      }
+
+      // Check if click is within a modal (defensive check)
+      const clickedModal = target.closest('[role="dialog"], .modal, [class*="modal"], [class*="Modal"], [class*="z-50"]')
+      if (clickedModal) {
+        return
+      }
+
       // If clicking anywhere except our input, refocus immediately
       if (target !== inputRef.current && !inputRef.current?.contains(target)) {
-          setTimeout(() => {
-          if (inputRef.current) {
+        setTimeout(() => {
+          if (inputRef.current && !showImageEditor && !showPostModal && !showCaptionEditor) {
             inputRef.current.focus()
           }
         }, 10)
       }
     }
 
-    // Capture keyboard events to focus input when user types ANY KEYSTROKE - NO RESTRICTIONS
+    // Capture keyboard events to focus input when user types ANY KEYSTROKE - EXCEPT when modals are open
     const handleKeyDown = (e) => {
+      // Don't refocus if any modal is open
+      if (showImageEditor || showPostModal || showCaptionEditor) {
+        return
+      }
+
+      // Check if the active element is within a modal (defensive check)
+      const activeElement = document.activeElement
+      const isInModal = activeElement?.closest('[role="dialog"], .modal, [class*="modal"], [class*="Modal"], [class*="z-50"]')
+      if (isInModal) {
+        return
+      }
+
       // Focus on ANY keystroke (except Tab and Escape)
       if (e.key !== 'Tab' && e.key !== 'Escape' && inputRef.current) {
         // If input is not focused, focus it immediately
@@ -212,7 +566,19 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
       document.removeEventListener('click', handleClick)
       document.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [isCallActive])
+  }, [isCallActive, showImageEditor, showPostModal, showCaptionEditor])
+
+  // Focus input when modals close
+  useEffect(() => {
+    const isAnyModalOpen = showImageEditor || showPostModal || showCaptionEditor
+
+    // If no modal is currently open, ensure input gets focus
+    if (!isAnyModalOpen && inputRef.current && !isCallActive) {
+      setTimeout(() => {
+        inputRef.current.focus()
+      }, 100)
+    }
+  }, [showImageEditor, showPostModal, showCaptionEditor, isCallActive])
 
   // Text-to-speech for bot responses using OpenAI TTS
   const speakText = async (text) => {
@@ -2856,21 +3222,30 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                   }
                 }}
                 onBlur={(e) => {
-                  // IMMEDIATELY refocus - NO RESTRICTIONS
+                  // Check if any modal is open - don't refocus if modal is active
+                  const isAnyModalOpen = showImageEditor || showPostModal || showCaptionEditor
+                  if (isAnyModalOpen) return
+                  
+                  // Check if blur is happening because focus moved to a modal input
+                  const relatedTarget = e.relatedTarget
+                  const isMovingToModal = relatedTarget?.closest('[role="dialog"], .modal, [class*="modal"], [class*="Modal"], [class*="z-50"]')
+                  if (isMovingToModal) return
+                  
+                  // IMMEDIATELY refocus - but only if no modals are open
                   if (!isCallActive && !isLoading && !isStreaming && inputRef.current) {
                     // Strategy 1: Immediate synchronous focus
                     inputRef.current.focus()
                     
                     // Strategy 2: requestAnimationFrame for next frame
                     requestAnimationFrame(() => {
-                      if (inputRef.current) {
+                      if (inputRef.current && !showImageEditor && !showPostModal && !showCaptionEditor) {
                         inputRef.current.focus()
                       }
                     })
                     
                     // Strategy 3: setTimeout as backup
                     setTimeout(() => {
-                      if (inputRef.current && document.activeElement !== inputRef.current) {
+                      if (inputRef.current && document.activeElement !== inputRef.current && !showImageEditor && !showPostModal && !showCaptionEditor) {
                         inputRef.current.focus()
                       }
                     }, 10)
@@ -2886,7 +3261,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                 // 1 row min, 4 rows max (24px * 4 = 96px)
                 disabled={isLoading || isStreaming}
                 rows={1}
-                autoFocus
+                autoFocus={!showImageEditor && !showPostModal && !showCaptionEditor}
               />
             </div>
             {/* Left side - New Chat button */}
@@ -3070,27 +3445,67 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
         }
       `}</style>
       
-      {/* Template Editor Modal */}
-      <ChatbotTemplateEditor
-        isOpen={showTemplateEditor}
+      {/* Image Editor Modal */}
+      <ChatbotImageEditor
+        isOpen={showImageEditor}
         onClose={() => {
-          setShowTemplateEditor(false)
+          setShowImageEditor(false)
           setEditingPostId(null)
           setEditingTask(null)
           setEditingPostData(null)
         }}
         postId={editingPostId}
-        postData={editingPostData}
-        onSave={(imageUrl) => {
-          showSuccess('Image updated successfully!')
-          // Optionally refresh the chat or update message
+        postContent={editingPostData?.content || ''}
+        inputImageUrl={editingPostData?.images?.[0] || editingPostData?.primary_image_url || ''}
+        onImageSaved={async (imageUrl) => {
+          try {
+            // Update the post record in the database
+            const isBlogPost = editingPostData?.content_type === 'blog' || editingPostData?.platform === 'wordpress'
+
+            let endpoint
+            let updateBody
+
+            if (isBlogPost) {
+              // Update blog_posts.featured_image
+              endpoint = `${API_BASE_URL}/blogs/${editingPostId}`
+              updateBody = {
+                featured_image: imageUrl
+              }
+            } else {
+              // Update content_posts.primary_image_url
+              endpoint = `${API_BASE_URL}/content/posts/${editingPostId}`
+              updateBody = {
+                primary_image_url: imageUrl
+              }
+            }
+
+            const { data: { session } } = await supabase.auth.getSession()
+            const updateResponse = await fetch(endpoint, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${session?.access_token}`
+              },
+              body: JSON.stringify(updateBody)
+            })
+
+            if (!updateResponse.ok) {
+              const errorText = await updateResponse.text()
+              throw new Error(`Failed to update post: ${errorText}`)
+            }
+
+            showSuccess('Image updated successfully!')
+          } catch (error) {
+            console.error('Error updating post image:', error)
+            showError('Image saved but failed to update post record: ' + error.message)
+          }
         }}
       />
 
       {/* Caption/Blog Editor Modal */}
       {showCaptionEditor && editingPostId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl m-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl m-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between z-10">
               <h2 className="text-xl font-bold text-gray-900">
                 {editingTask === 'blog' ? 'Edit Blog Content' : 'Edit Caption'}
@@ -3102,26 +3517,138 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                   setEditingTask(null)
                   setEditingPostData(null)
                   setCaptionEditorValue('')
+                  setCaptionChatMessages([])
+                  setCaptionEditingMode('ai')
                 }}
                 className="text-gray-400 hover:text-gray-600 transition-colors"
               >
                 <X className="w-6 h-6" />
               </button>
             </div>
+
             <div className="p-6">
-              <textarea
-                value={captionEditorValue}
-                onChange={(e) => setCaptionEditorValue(e.target.value)}
-                placeholder={editingTask === 'blog' ? "Enter your blog content (HTML supported)..." : "Enter your caption..."}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent font-mono text-sm"
-                rows={editingTask === 'blog' ? 20 : 6}
-              />
-              <div className="flex gap-3 mt-4">
+              {/* Mode Toggle */}
+              <div className="flex gap-2 mb-4">
+                <button
+                  onClick={() => setCaptionEditingMode('ai')}
+                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    captionEditingMode === 'ai'
+                      ? 'bg-purple-100 text-purple-700 border-2 border-purple-300'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 inline mr-2" />
+                  AI Edit
+                </button>
+                <button
+                  onClick={() => setCaptionEditingMode('manual')}
+                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    captionEditingMode === 'manual'
+                      ? 'bg-blue-100 text-blue-700 border-2 border-blue-300'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  <Edit className="w-4 h-4 inline mr-2" />
+                  Manual Edit
+                </button>
+              </div>
+
+              {captionEditingMode === 'ai' ? (
+                /* AI Editing Mode */
+                <div className="space-y-4">
+                  {/* Chat Messages */}
+                  <div className="bg-gray-50 rounded-lg p-4 max-h-96 overflow-y-auto">
+                    <div className="space-y-4">
+                      {captionChatMessages.map((message, index) => (
+                        <div key={index} className={`flex ${message.type === 'user' ? 'justify-end' : 'justify-start'}`}>
+                          <div className={`max-w-[90%] rounded-lg p-3 ${
+                            message.type === 'user'
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-white border border-gray-200 text-gray-800'
+                          }`}>
+                            <div className="text-sm whitespace-pre-wrap break-words overflow-wrap-anywhere word-break-break-word">{message.content}</div>
+                          </div>
+                        </div>
+                      ))}
+                      {captionChatLoading && (
+                        <div className="flex justify-start">
+                          <div className="bg-white border border-gray-200 rounded-lg p-3">
+                            <div className="flex items-center space-x-2">
+                              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-purple-600"></div>
+                              <span className="text-sm text-gray-600">Editing caption...</span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      <div ref={captionMessagesEndRef} />
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex gap-3 mb-4">
+                    <button
+                      onClick={() => saveCaption(currentCaption)}
+                      disabled={captionChatLoading}
+                      className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-2"
+                    >
+                      <CheckCircle className="w-4 h-4" />
+                      <span>Save {editingTask === 'blog' ? 'Content' : 'Caption'}</span>
+                    </button>
+                  </div>
+
+                  {/* Input Area */}
+                  <div className="flex space-x-2">
+                    <input
+                      ref={captionChatInputRef}
+                      type="text"
+                      value={captionChatInput}
+                      onChange={(e) => setCaptionChatInput(e.target.value)}
+                      onKeyPress={(e) => e.key === 'Enter' && handleCaptionInstruction()}
+                      placeholder="Describe how you want to edit your caption, or say 'save' to save changes..."
+                      className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                      disabled={captionChatLoading}
+                    />
+                    <button
+                      onClick={handleCaptionInstruction}
+                      disabled={!captionChatInput.trim() || captionChatLoading}
+                      className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-2"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* Manual Editing Mode */
+                <div className="space-y-4">
+                  <div className="bg-gray-50 rounded-lg p-4">
+                    <h3 className="font-medium text-gray-900 mb-2">Current Caption:</h3>
+                    <div className="bg-white border border-gray-200 rounded-lg p-3 text-sm whitespace-pre-wrap font-mono break-words overflow-wrap-anywhere max-h-60 overflow-y-auto">
+                      {(() => {
+                        console.log('Manual mode - currentCaption:', currentCaption, 'length:', currentCaption?.length)
+                        return currentCaption && currentCaption.trim() ? currentCaption : (currentCaption === '' ? 'Loading caption...' : 'No caption found')
+                      })()}
+                    </div>
+                  </div>
+
+                  <textarea
+                    ref={manualCaptionInputRef}
+                    value={captionEditorValue}
+                    onChange={(e) => setCaptionEditorValue(e.target.value)}
+                    placeholder={`Enter your new ${editingTask === 'blog' ? 'blog content' : 'caption'}...`}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent font-mono text-sm resize-y overflow-y-auto"
+                    rows={editingTask === 'blog' ? 20 : 12}
+                    style={{ minHeight: '200px', maxHeight: '500px' }}
+                  />
+                </div>
+              )}
+
+              {/* Action Buttons */}
+              <div className="flex gap-3 mt-6">
                 <button
                   onClick={async () => {
                     try {
                       const { data: { session } } = await supabase.auth.getSession()
-                      
+
                       // Use different endpoint based on content type
                       let endpoint
                       if (editingTask === 'blog' || editingPostData?.content_type === 'blog') {
@@ -3129,7 +3656,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                       } else {
                         endpoint = `${API_BASE_URL}/content/posts/${editingPostId}/caption`
                       }
-                      
+
                       const response = await fetch(endpoint, {
                         method: 'PUT',
                         headers: {
@@ -3150,13 +3677,15 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                       setEditingTask(null)
                       setEditingPostData(null)
                       setCaptionEditorValue('')
+                      setCaptionChatMessages([])
+                      setCaptionEditingMode('ai')
                     } catch (error) {
                       showError('Error updating content: ' + error.message)
                     }
                   }}
                   className="flex-1 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700"
                 >
-                  Save
+                  Save Changes
                 </button>
                 <button
                   onClick={() => {
@@ -3165,6 +3694,8 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                     setEditingTask(null)
                     setEditingPostData(null)
                     setCaptionEditorValue('')
+                    setCaptionChatMessages([])
+                    setCaptionEditingMode('ai')
                   }}
                   className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"
                 >
@@ -3266,7 +3797,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                         setEditingPostId(selectedPost.id)
                         setEditingTask('image')
                         setEditingPostData(selectedPost)
-                        setShowTemplateEditor(true)
+                        setShowImageEditor(true)
                         setShowPostModal(false)
                         setSelectedPost(null)
                       }
@@ -3284,7 +3815,7 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                         if (selectedPost.id) {
                           setEditingPostId(selectedPost.id)
                           setEditingTask('blog')
-                          setEditingPostData(selectedPost)
+                          setEditingPostData({...selectedPost, source_table: 'blog_posts'})
                           setCaptionEditorValue(selectedPost.content || '')
                           setShowCaptionEditor(true)
                           setShowPostModal(false)
@@ -3304,11 +3835,15 @@ const Chatbot = React.forwardRef(({ profile, isCallActive = false, callStatus = 
                         if (selectedPost.id) {
                           setEditingPostId(selectedPost.id)
                           setEditingTask('caption')
-                          setEditingPostData(selectedPost)
+                          setEditingPostData({...selectedPost, source_table: 'created_content'})
                           setCaptionEditorValue(selectedPost.content || '')
                           setShowCaptionEditor(true)
                           setShowPostModal(false)
                           setSelectedPost(null)
+                          // Initialize the caption editor with chat interface
+                          setTimeout(async () => {
+                            await initializeCaptionEditor()
+                          }, 100)
                         }
                       }}
                       className="flex items-center justify-center gap-2 px-4 py-3 bg-blue-100 text-blue-700 rounded-lg hover:bg-blue-200 transition-colors font-medium"

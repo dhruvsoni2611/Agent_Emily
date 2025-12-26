@@ -1356,3 +1356,88 @@ async def generate_test_message(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error generating test message: {str(e)}"
         )
+
+# Caption Editing Endpoint
+class CaptionEditRequest(BaseModel):
+    current_caption: str
+    instruction: str
+    content_type: str = "caption"  # "caption" or "blog"
+
+@router.post("/edit-caption")
+async def edit_caption(request: CaptionEditRequest, authorization: str = Header(None)):
+    """Edit caption using OpenAI API based on user instructions"""
+    try:
+        if not authorization:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authorization header required"
+            )
+
+        # Extract token from "Bearer <token>" format
+        token = authorization.replace("Bearer ", "")
+
+        # Verify user with Supabase
+        try:
+            user_response = supabase_client.auth.get_user(token)
+            user_id = user_response.user.id
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token"
+            )
+
+        # Check if OpenAI client is available
+        if not openai_client:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="OpenAI API not configured"
+            )
+
+        # Create prompt for caption editing
+        prompt = f"""You are a social media caption expert. Edit the following {request.content_type} based on the user's instruction.
+
+Current {request.content_type}:
+{request.current_caption}
+
+User's instruction: {request.instruction}
+
+Please provide an edited version that:
+1. Follows the user's specific instruction
+2. Maintains the original hashtags if they exist
+3. Keeps the content engaging and appropriate for social media
+4. Returns ONLY the edited caption text, no explanations or additional text
+
+Edited {request.content_type}:"""
+
+        # Call OpenAI API
+        response = openai_client.chat.completions.create(
+            model="gpt-4o-mini",  # Using a cost-effective model
+            messages=[
+                {"role": "system", "content": "You are a helpful social media content editor. Always return only the edited content without any explanations."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=500,
+            temperature=0.7
+        )
+
+        edited_caption = response.choices[0].message.content.strip()
+
+        # Clean up the response (remove any quotes or extra formatting)
+        if edited_caption.startswith('"') and edited_caption.endswith('"'):
+            edited_caption = edited_caption[1:-1]
+        if edited_caption.startswith("'") and edited_caption.endswith("'"):
+            edited_caption = edited_caption[1:-1]
+
+        return {
+            "success": True,
+            "edited_caption": edited_caption
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error editing caption: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error editing caption: {str(e)}"
+        )

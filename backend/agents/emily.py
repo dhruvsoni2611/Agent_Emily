@@ -1183,7 +1183,46 @@ Return ONLY valid JSON matching the IntentPayload structure. No explanations, no
                         logger.info("✅ CORRECTED CLASSIFICATION TO editing_manager:")
                         logger.info(json.dumps(payload_dict, indent=2, default=str))
                         logger.info("=" * 80)
-                
+
+                # FIX: Check if this is a simple answer to an existing editing conversation
+                if partial_payload and partial_payload.get("editing"):
+                    current_query = query.lower().strip()
+                    simple_editing_answers = ["draft", "scheduled", "social_media", "social media", "blog", "facebook", "instagram", "youtube", "linkedin", "twitter", "pinterest", "wordpress"]
+
+                    if current_query in simple_editing_answers:
+                        logger.info(f"🔄 Detected simple editing answer: '{current_query}' - treating as continuation")
+
+                        # Force this to be editing_manager intent and update existing editing payload
+                        payload_dict["intent"] = "editing_manager"
+                        if "editing" not in payload_dict:
+                            payload_dict["editing"] = {}
+
+                        # Map the answer to the appropriate field
+                        field_mapping = {
+                            "draft": ("status", "draft"),
+                            "scheduled": ("status", "scheduled"),
+                            "social_media": ("source", "social_media"),
+                            "social media": ("source", "social_media"),
+                            "blog": ("source", "blog"),
+                            "facebook": ("platform", ["facebook"]),
+                            "instagram": ("platform", ["instagram"]),
+                            "youtube": ("platform", ["youtube"]),
+                            "linkedin": ("platform", ["linkedin"]),
+                            "twitter": ("platform", ["twitter"]),
+                            "pinterest": ("platform", ["pinterest"]),
+                            "wordpress": ("platform", ["wordpress"])
+                        }
+
+                        if current_query in field_mapping:
+                            field_name, field_value = field_mapping[current_query]
+                            payload_dict["editing"][field_name] = field_value
+                            logger.info(f"✅ Updated existing editing payload: {field_name} = {field_value}")
+
+                            # Clear other intents
+                            for intent_key in ["content", "analytics", "leads", "posting", "general", "faq"]:
+                                if intent_key in payload_dict:
+                                    payload_dict[intent_key] = None
+
                 # Merge with existing partial payload if it exists
                 if partial_payload:
                     payload_dict = self._merge_payloads(partial_payload, payload_dict)

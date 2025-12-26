@@ -563,6 +563,98 @@ async def update_content_status(
             detail=f"Failed to update content status: {str(e)}"
         )
 
+@router.put("/created-content/{content_id}/caption")
+async def update_created_content_caption(
+    content_id: str,
+    caption_data: Dict[str, Any],
+    current_user: User = Depends(get_current_user)
+):
+    """Update caption for a specific created_content post"""
+    try:
+        logger.info(f"Updating created_content caption {content_id} for user: {current_user.id}")
+
+        # Verify post ownership - created_content uses direct user_id field
+        post_response = supabase_admin.table("created_content").select("id").eq("id", content_id).eq("user_id", current_user.id).execute()
+
+        if not post_response.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post not found or access denied"
+            )
+
+        # Get the full caption content (which may include hashtags at the end)
+        full_caption = caption_data.get("content", "") or ""
+
+        # Extract hashtags from the full caption
+        extracted_hashtags = _extract_hashtags_from_text(full_caption)
+
+        # Clean the content by removing hashtags that appear at the end
+        # The frontend appends hashtags with "\n\n#tag1 #tag2 #tag3" pattern
+        cleaned_content = full_caption
+
+        if extracted_hashtags and full_caption.strip():
+            # Check if content ends with hashtags separated by newlines
+            lines = full_caption.strip().split('\n')
+
+            # Look for the pattern where last 1-2 lines contain only hashtags
+            if len(lines) >= 2:
+                # Check if the last line contains only hashtags
+                last_line = lines[-1].strip()
+                if re.match(r'^\s*(#\w+\s*)+$', last_line):
+                    # Remove the last line if it contains only hashtags
+                    cleaned_content = '\n'.join(lines[:-1]).strip()
+                elif len(lines) >= 3:
+                    # Check if the last two lines contain hashtags (with empty line in between)
+                    last_two_lines = '\n'.join(lines[-2:]).strip()
+                    if re.match(r'^\s*(#\w+\s*)+$', last_two_lines.replace('\n', ' ')):
+                        cleaned_content = '\n'.join(lines[:-2]).strip()
+
+            # Additional cleanup: remove any trailing hashtags that might be inline
+            # But keep hashtags that are part of the actual content (not at the end)
+
+        # Fallback: if cleaning resulted in empty content, keep the original
+        if not cleaned_content.strip():
+            logger.warning("Content cleaning resulted in empty content, keeping original")
+            cleaned_content = full_caption
+
+        logger.info(f"📝 Original caption length: {len(full_caption)}")
+        logger.info(f"📝 Cleaned content length: {len(cleaned_content)}")
+        logger.info(f"📝 Extracted hashtags: {extracted_hashtags}")
+
+        update_response = supabase_admin.table("created_content").update({
+            "content": cleaned_content.strip(),
+            "hashtags": extracted_hashtags,
+            "updated_at": datetime.now().isoformat()
+        }).eq("id", content_id).eq("user_id", current_user.id).execute()
+
+        if not update_response.data:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update created content caption"
+            )
+
+        updated_post = update_response.data[0]
+
+        return {
+            "success": True,
+            "message": "Created content caption updated successfully",
+            "content": {
+                "id": updated_post["id"],
+                "content": updated_post["content"],
+                "hashtags": updated_post["hashtags"],
+                "updated_at": updated_post["updated_at"]
+            }
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating created_content caption: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update created content caption: {str(e)}"
+        )
+
 @router.delete("/{content_id}")
 async def delete_content(
     content_id: str,
